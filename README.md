@@ -201,15 +201,24 @@ because the startup window already has automation.
 
 ## 🚦 When things run
 
-Four stages, each doing the cheapest thing that is still true. **A push to `main` is forbidden** —
-the `DontDelete` ruleset takes changes through pull requests only.
+Each stage does the cheapest thing that is still true. **A push to `main` is forbidden** — the
+`main through the merge train` ruleset (`scripts/apply-ruleset.sh`) takes changes only from the merge
+train, which merges a pull request only once its batch passed the full battery.
 
 | Event                            | What runs                                                                                                                                                                                                                       | Cost           |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| Push to a working branch         | `smoke.yml` — the fast tier: one OS, fast tests only, no coverage, no package-README check. And `generate.yml` — regenerates the derived files (screenshots, tables, docs) and commits them **straight back onto that branch**. | two small jobs |
-| Pull request opened or pushed to | `ci.yml` — the full battery: every OS, every category, coverage. A newer run supersedes the older one.                                                                                                                          | the matrix     |
+| Push to a working branch         | `smoke.yml` — the reduced battery: one OS, fast tests only. And `generate.yml` — regenerates the derived files (screenshots, tables, docs), commits them **straight back onto that branch** and dispatches `smoke.yml` again. | two small jobs |
+| Pull request opened              | Nothing new. A green `smoke.yml` on its head is its ticket to board the train; a fork's pull request runs `smoke.yml` itself.                                                                                                 | —              |
+| The merge train                  | `train.yml` — squashes up to eight eligible pull requests onto `main`, runs `ci.yml` (every OS, every category, coverage) **once on the batch**, and merges them. Yours automatically, anybody else's after you comment `/merge`. | the matrix, once per batch |
 | Merge to `main`                  | `nightly.yml` — builds and publishes the nightly. It does not re-test.                                                                                                                                                          | one build      |
 | Manual dispatch                  | `release.yml` — runs CI itself, packs, publishes, tags.                                                                                                                                                                         | everything     |
+
+The train is what turns a backlog into a stream. Pull requests that turn green while a batch runs wait
+for the next one, so batches grow exactly as fast as the full battery is slow, and the expensive tier
+runs once per batch instead of once per pull request. A red batch is re-run once, then halved until
+the culprit is alone; it gets a failed `train/full` status and a comment, and every innocent half lands
+on the way. Because the tested tree is the tree that lands, two separately green pull requests can no
+longer break `main` between them. The full rules are in `CONTRIBUTING.md`, "The merge train".
 
 The generation stage is what keeps the battery honest without making it expensive. By the time a
 pull request exists the derived files are already part of it, so the battery only has to *test*.
@@ -234,41 +243,42 @@ Three properties make committing from a branch push safe, and all three are load
 2. **A `GITHUB_TOKEN` generated-file commit cannot recursively trigger another `push` workflow.**
    There is therefore no generation loop. For a branch that already belongs to an open pull request,
    GitHub can still emit a `pull_request/synchronize` run in `action_required` state for the bot
-   commit. If required checks must attach to that generated head, let `generate.yml` explicitly
-   `workflow_dispatch` the repo's `ci.yml` after the generated commit, as demonstrated by
-   `MassMediaEdit`; no PAT or separate GitHub App secret is required.
+   commit. A pull request boards the merge train only with a green `smoke.yml` on its *head*, so
+   `generate.yml` must `workflow_dispatch` the repo's `smoke.yml` after the generated commit; no PAT
+   or separate GitHub App secret is required.
 3. **It refuses to touch the default branch.**
 
-Nothing runs on a push to `main` except the nightly. Re-running the battery on the merge commit
-proves nothing a green pull request has not already proved.
-
-The trade-off, stated plainly: a squash merge produces a commit no run ever saw — the pull request's
-tree on a base that may have moved. A semantic conflict between two separately green pull requests
-surfaces as a failed nightly build rather than a failed CI run.
+Nothing runs on a push to `main` except the nightly. The train already ran the full battery on
+exactly the tree that landed, and checks after landing that it did.
 
 A repo's `smoke.yml` is shorter still:
 
 ```yaml
 on:
   push:
-    branches-ignore: [main]
+    branches-ignore: [main, merge-train]
+  pull_request:
+    branches: [main]
 
 jobs:
   smoke:
+    # The pull_request event is for forks only: a branch of this repo ran it on push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     uses: Hawkynt/RepositoryTemplate/.github/workflows/dotnet-smoke.yml@v1
     with:
       solution: MyThing.sln
       dotnet-version: '10.0.x'
 ```
 
-A repo's `ci.yml` should be a dozen lines:
+A repo's `ci.yml` should be a dozen lines — the full battery, dispatched by the train:
 
 ```yaml
 on:
-  pull_request:
-    branches: [main]
   workflow_call: {}
   workflow_dispatch: {}
+
+permissions:
+  contents: read
 
 jobs:
   ci:
@@ -285,7 +295,7 @@ image. For example:
 ```yaml
 on:
   push:
-    branches-ignore: [main]
+    branches-ignore: [main, merge-train]
 
 permissions:
   actions: write

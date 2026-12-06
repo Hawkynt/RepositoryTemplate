@@ -45,7 +45,7 @@ A test opts out by carrying one of these categories:
 | `PolyglotInterop` | Round-trips through another language ecosystem. |
 | `Performance` | Asserts on wall-clock or throughput. Advisory: a shared runner must never turn a timing assertion into a red pull request. |
 
-**Opting out defers a test, it never skips one.** Everything runs on the pull request. The tiers
+**Opting out defers a test, it never skips one.** Everything runs in the merge train's full battery. The tiers
 decide *when*, not *whether*.
 
 **Write `TestCategory!=`, never `Category!=`.** They select the same tests and report the same
@@ -142,22 +142,24 @@ Workflows live in `.github/workflows/`:
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
-| `smoke.yml` | push to a working branch | The fast tier. One OS, fast tests only, no coverage, no package-README check. Minutes. |
-| `generate.yml` | push to a working branch | Refreshes derived files (screenshots, references) and commits them onto the branch. |
-| `ci.yml` | PR to `main` | The gate. Every OS, every category, coverage. |
+| `smoke.yml` | push to a working branch; a pull request from a fork | The reduced battery, and the gate a pull request needs to board the train. One OS, fast tests only. Minutes. |
+| `generate.yml` | push to a working branch | Refreshes derived files (screenshots, references), commits them onto the branch, then dispatches `smoke.yml` for the new head. |
+| `ci.yml` | dispatched by the train on `merge-train`; called by `release.yml` | The full battery. Every OS, every category, coverage. Never on a pull request. |
+| `train.yml` | a finished Smoke or CI run, a `/merge` comment, every 30 minutes | The merge train: batches the eligible pull requests, runs `ci.yml` once on the batch, merges it. |
 | `_build.yml` | called by release/nightly | Shared build/pack step so both paths produce identical artifacts. |
-| `nightly.yml` | automatically after green CI on `main` | Dated `nightly-YYYYMMDD` prerelease, GFS-pruned. |
+| `nightly.yml` | after the train merges into `main` | Dated `nightly-YYYYMMDD` prerelease, GFS-pruned. |
 | `release.yml` | manual dispatch | Cuts a dated `vYYYYMMDD` release; publishes NuGet packages when configured. |
 
-### Fast on push, comprehensive on the pull request
+### Reduced on every push, full once per batch
 
 ```
-push to a working branch  ->  smoke.yml + generate.yml     fast, one OS, derived files refreshed
-pull request              ->  ci.yml                       the gate: every OS, every category
-push to main              ->  nothing                      the pull request was already green
+push to a working branch  ->  smoke.yml + generate.yml     reduced battery, one OS, derived files refreshed
+pull request              ->  nothing new                  smoke.yml on its head is the ticket to board
+merge train               ->  ci.yml on merge-train        the full battery, once for the whole batch
+push to main              ->  only the train, via the merge API; then nightly.yml
 ```
 
-Both branch-push workflows call shared reusable workflows, so a repo declares intent rather than
+The workflows call shared reusable workflows, so a repo declares intent rather than
 copying a matrix:
 
 ```yaml
@@ -186,6 +188,71 @@ Three properties of this split are not negotiable:
   do: one repo excluded `ExternalInterop` from the core filter and never added the step, so 17 files
   and ~167 cases — the ones checking our output against real 7-Zip, zstd and flac — never ran on any
   runner. After changing a filter, list the categories and confirm each appears in some step.
+
+### The merge train
+
+`main` takes changes only from the train. A repo's `train.yml` is a dozen lines calling
+`Hawkynt/RepositoryTemplate/.github/workflows/merge-train.yml@v1`; the logic lives in
+`merge-train/train.py`. Nothing runs outside GitHub.
+
+**Boarding.** A pull request is *eligible* when all of these hold:
+
+- it is open, not a draft, targets the default branch, and has no `train:hold` label;
+- the gate workflow succeeded on its current head commit: the newest run of it on that head decides,
+  whatever event made it, and a skipped run does not count. The gate is `smoke.yml`; a repo without a
+  reduced tier passes `gate-workflow: ci.yml` and keeps `ci.yml` on its working-branch pushes;
+- its head commit carries no failed `train/full` status (see *Failure*);
+- either the repository owner opened it from a branch of this repository, **or** the owner commented
+  `/merge` on it after its current head was pushed. Identity is the numeric account id, never the
+  login. A push after the comment voids it: the owner approves a commit, not a pull request;
+- it changes nothing under `.github/workflows/`, unless the `MERGE_TRAIN_APP_ID` /
+  `MERGE_TRAIN_APP_KEY` secrets are set. `GITHUB_TOKEN` may not write workflow files, so such a pull
+  request gets the `merge-manually` label and waits for a human.
+
+**Assembling.** When no train is running, the train takes the eligible pull requests oldest first
+and squashes each onto `main` with `git merge-tree` — the same three-way merge GitHub's squash
+performs. One that conflicts with the batch waits for the next train; one that conflicts with `main`
+itself gets the `needs-rebase` label. At most `max-batch` (default 8) board. The result is pushed to
+the `merge-train` branch, every boarded head gets a pending `train/full` status, and the full
+workflow is dispatched on that branch. Pull requests that become eligible while a train runs wait for
+the next one: that is the batching, and it needs no timer.
+
+**Landing.** When the full run succeeds, each boarded pull request is merged through the merge API in
+boarding order: squash, pinned to the tested head commit, titled with the pull request title (a `* `
+prefix is added when it has none) and `(#n)`, with the pull request description as the body. Lines
+naming an AI co-author or a "Generated with" footer are dropped. Before each merge its head gets a
+successful `train/full` status, which is the one status the `main` ruleset requires. A pull request
+that changed after boarding stops the landing there; it and those behind it ride the next train.
+One GitHub refuses to merge (unsigned commits, say — `required_signatures` judges a pull request's own
+commits, and a squash does not launder them) gets a failed `train/full` status and a comment with
+GitHub's reason, and the landing stops there too.
+Afterwards the tree of `main` is compared with the tested tree, and a mismatch is reported as a
+failed check and re-tested by dispatching the full workflow on `main`. The nightly is dispatched,
+because a merge made with `GITHUB_TOKEN` fires no `push` event.
+
+**Failure.** A failed full run is re-run once (failed jobs only), because the commonest red is a
+flaky runner. If it fails again:
+
+- a train of one marks that head with a failed `train/full` status and comments the run link on the
+  pull request. A new push, or `/merge` from the owner, lets it board again;
+- a longer train is split: the first half boards alone as the next train, the rest rejoin the queue.
+  Halving finds a culprit in log2(n) runs and lands every innocent half on the way.
+
+**Staleness.** If `main` moved under a running train (a human merge through the ruleset bypass), the
+run is cancelled and the train reassembled.
+
+**`/merge`.** Only from the owner, only on a pull request. It approves the current head, approves any
+workflow runs of a fork waiting for approval, and clears a failed `train/full` status. Anyone else's
+`/merge` is ignored.
+
+**The `main` ruleset.** Applied by `scripts/apply-ruleset.sh`: no deletion, no force push, linear
+history, signed commits, changes through a pull request, squash only, and the required status
+`train/full`. Merges made through the API are signed by GitHub, so the signature rule holds.
+
+**Security.** The full run executes the code of every boarded pull request, including a fork's the
+owner approved. `ci.yml` therefore gets `contents: read` and no secrets; the train job, which holds
+the write token, never executes code from a pull request — it only runs `git merge-tree` and API
+calls.
 
 Versions come from files, not git tags: the shared `stamp-version` action stamps each manifest with
 its own folder's commit count, so sibling packages version independently, while the repo-level marker
