@@ -30,6 +30,11 @@ inputs:
     required: false
     default: '8'
 
+  refresh-workflows:
+    description: Space-separated workflows dispatched on the default branch after a landing. Missing ones are skipped.
+    required: false
+    default: generate.yml
+
 runs:
   using: composite
   steps:
@@ -44,3 +49,4 @@ runs:
         FULL_WORKFLOW: ${{ inputs.full-workflow }}
         NIGHTLY_WORKFLOW: ${{ inputs.nightly-workflow }}
         MAX_BATCH: ${{ inputs.max-batch }}
+        REFRESH_WORKFLOWS: ${{ inputs.refresh-workflows }}

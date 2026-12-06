@@ -15,6 +15,8 @@ import time
 from typing import NamedTuple
 
 TRAIN_BRANCH = 'merge-train'
+REFRESH_BRANCH = 'generated/refresh'
+ACTIONS_BOT_ID = 41898282  # github-actions[bot]: the workflow token's own pull requests
 STATUS_CONTEXT = 'train/full'
 WORKFLOWS_DIR = '.github/workflows/'
 HOLD_LABEL = 'train:hold'
@@ -67,6 +69,7 @@ class Config(NamedTuple):
     max_batch: int
     can_write_workflows: bool
     dispatch_nightly: bool
+    refresh_workflows: tuple = ()
 
 
 # -- pure helpers ------------------------------------------------------------------------------
@@ -167,7 +170,7 @@ class Train:
         self.log(f'#{car.number} rejected')
 
     def land(self, cars, run):
-        landed = None
+        landed, refreshes_only = None, True
         for car in cars:
             pull = self.github.pull(car.number)
             if pull is None or pull.head_sha != car.head:
@@ -186,6 +189,7 @@ class Train:
                 break
             self.log(f'merged #{car.number}')
             landed = car
+            refreshes_only = refreshes_only and pull.head_ref == REFRESH_BRANCH
         if landed is not None:
             main = self.github.branch_sha(self.repo.default_branch)
             if self.github.tree_of(main) != self.github.tree_of(landed.commit):
@@ -193,18 +197,24 @@ class Train:
                 self.github.set_status(main, 'failure', 'differs from the tree the merge train tested')
                 self.github.dispatch(self.config.full_workflow, self.repo.default_branch)
         self.github.delete_branch(TRAIN_BRANCH)
-        if landed is not None and self.config.dispatch_nightly and self.config.nightly_workflow:
+        if landed is None:
+            return
+        follow_ups = list(self.config.refresh_workflows) if not refreshes_only else []
+        if self.config.dispatch_nightly and self.config.nightly_workflow:
+            follow_ups.append(self.config.nightly_workflow)
+        for workflow in follow_ups:
             try:
-                self.github.dispatch(self.config.nightly_workflow, self.repo.default_branch)
-            except Exception as error:  # a repo without a nightly is not a failed merge
-                self.log(f'nightly not dispatched: {error}')
+                self.github.dispatch(workflow, self.repo.default_branch)
+            except Exception as error:  # a repo without that workflow is not a failed merge
+                self.log(f'{workflow} not dispatched: {error}')
 
     def eligible(self, pull):
         if pull.draft or pull.base_ref != self.repo.default_branch or HOLD_LABEL in pull.labels:
             return False
         if self.github.latest_status(pull.head_sha) == 'failure':
             return False
-        if not (pull.author_id == self.repo.owner_id and pull.head_repo_id == self.repo.id):
+        trusted = pull.author_id in (self.repo.owner_id, ACTIONS_BOT_ID)
+        if not (trusted and pull.head_repo_id == self.repo.id):
             approvals = self.github.owner_merge_comments(pull.number)
             pushed = self.github.head_pushed_at(pull)
             if not approvals or not pushed or max(approvals) < pushed:
@@ -468,7 +478,8 @@ def main(mode):
                     full_workflow=os.environ.get('FULL_WORKFLOW', 'ci.yml'),
                     nightly_workflow=os.environ.get('NIGHTLY_WORKFLOW', 'nightly.yml'),
                     max_batch=int(os.environ.get('MAX_BATCH', '8')),
-                    can_write_workflows=app, dispatch_nightly=not app)
+                    can_write_workflows=app, dispatch_nightly=not app,
+                    refresh_workflows=tuple(os.environ.get('REFRESH_WORKFLOWS', 'generate.yml').split()))
     train = Train(GitHub(repository, config.gate_workflow), Git(os.environ.get('GITHUB_WORKSPACE', '.')),
                   repository, config)
     if mode == 'command':
