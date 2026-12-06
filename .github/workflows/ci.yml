@@ -1,18 +1,21 @@
 name: CI
 
-# The gate a pull request has to pass. Rename ProjectName.sln below to this repo's solution.
+# The full battery. Rename ProjectName.sln below to this repo's solution.
 #
-# It does NOT run on a push to main. A pull request must be green to merge, so re-running the same
-# matrix on the merge commit proves nothing and costs a machine — the nightly builds main after the
-# merge instead. `workflow_call` stays, because release.yml runs this as its own first gate.
+# It does NOT run on a pull request or on a push to main. The merge train (train.yml) dispatches it on
+# the `merge-train` branch, once for a whole batch of pull requests that each passed smoke.yml, and
+# merges the batch when it is green. `workflow_call` stays, because release.yml runs this as its own
+# first gate. See CONTRIBUTING.md, "The merge train".
 #
 # Almost everything lives in the shared reusable workflow; a repo with something exotic keeps that
-# one job here and lets the shared one do the rest.
+# one job here and lets the shared one do the rest. Repo-specific jobs go in this file, next to `ci`.
 on:
-  pull_request:
-    branches: [main]
   workflow_call: {}
   workflow_dispatch: {}
+
+# It runs the code of every pull request in the batch, a fork's included: read-only, no secrets.
+permissions:
+  contents: read
 
 jobs:
   # The `if:` guard keeps this from running in RepositoryTemplate itself, which has no solution to
