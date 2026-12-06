@@ -335,38 +335,13 @@ jobs:
       #   - uses: Hawkynt/RepositoryTemplate/repo-hero@v1
       #   - uses: Hawkynt/RepositoryTemplate/commit-generated-file@v1
       #     with: { file: docs/hero.svg, message: '* docs: regenerate the README hero card' }
-      # commit-generated-file handles one generated path per invocation; repeat it for the surface set.
+      # One call for the whole surface set: each changed picture becomes its own signed commit, and the
+      # gate is dispatched once for the new head. Run on main (the refresh after a landing), the same
+      # call proposes the pictures as a `generated` pull request instead.
       - uses: Hawkynt/RepositoryTemplate/commit-generated-file@v1
         with:
-          file: docs/screenshots/main-window.png
-          message: '* refresh the main-window screenshot'
-      - uses: Hawkynt/RepositoryTemplate/commit-generated-file@v1
-        with:
-          file: docs/screenshots/settings.png
-          message: '* refresh the settings screenshot'
-      - uses: Hawkynt/RepositoryTemplate/commit-generated-file@v1
-        with:
-          file: docs/screenshots/editor.png
-          message: '* refresh the editor screenshot'
-      - name: Run CI on the generated head
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          branch="$GITHUB_REF_NAME"
-          generated_head=$(gh api "repos/$GITHUB_REPOSITORY/branches/$branch" --jq '.commit.sha')
-          if [ "$generated_head" = "$GITHUB_SHA" ]; then
-            exit 0
-          fi
-
-          owner="${GITHUB_REPOSITORY%%/*}"
-          open_prs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
-            -f state=open -f head="$owner:$branch" --jq 'length')
-          if [ "$open_prs" -eq 0 ]; then
-            exit 0
-          fi
-
-          gh workflow run ci.yml --ref "$branch"
+          file: docs/screenshots/*.png
+          message: '* refresh the screenshots'
 ```
 
 Anything exotic — a filesystem driver, a GTK autopilot, an AOT publish — stays a job in the repo's

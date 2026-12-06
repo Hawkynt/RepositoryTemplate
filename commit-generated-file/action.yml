@@ -7,7 +7,10 @@ description: >-
 
 inputs:
   file:
-    description: 'Repository-relative path. Your own step must already have regenerated it.'
+    description: >-
+      Repository-relative path, or several paths and globs separated by blanks (docs/screenshots/*.png).
+      Each changed file becomes its own signed commit; the gate is dispatched once. Your own step must
+      already have regenerated them.
     required: true
   message:
     description: 'Commit message. House style: starts with + - * # !'
