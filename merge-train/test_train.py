@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import train  # noqa: E402
 
 OWNER, STRANGER, REPO_ID, FORK_ID = 7, 99, 42, 4242
+BOT = train.ACTIONS_BOT_ID
 
 
 def git(cwd, *arguments, env=None):
@@ -160,7 +161,8 @@ class TrainTest(unittest.TestCase):
     def write(self, name, text):
         (self.author / name).write_text(text)
 
-    def open_pull(self, number, files, author=OWNER, title=None, body='', head_repo=None, green=True):
+    def open_pull(self, number, files, author=OWNER, title=None, body='', head_repo=None, green=True,
+                  head_ref=''):
         git(self.author, 'checkout', '-q', '-B', f'pr{number}', 'origin/main')
         for name, text in files.items():
             self.write(name, text)
@@ -171,8 +173,8 @@ class TrainTest(unittest.TestCase):
         git(self.author, 'checkout', '-q', '--detach', 'origin/main')
         self.github.pulls[number] = train.Pull(
             number=number, title=title or f'+ change {number}', body=body, author_id=author,
-            head_sha=sha, head_repo_id=head_repo or (REPO_ID if author == OWNER else FORK_ID),
-            base_ref='main', draft=False, labels=())
+            head_sha=sha, head_repo_id=head_repo or (REPO_ID if author in (OWNER, BOT) else FORK_ID),
+            base_ref='main', draft=False, labels=(), head_ref=head_ref or f'pr{number}')
         if green:
             self.github.green.add(sha)
         return sha
@@ -188,7 +190,8 @@ class TrainTest(unittest.TestCase):
     def make_train(self, app=False, max_batch=8):
         config = train.Config(gate_workflow='smoke.yml', full_workflow='ci.yml',
                               nightly_workflow='nightly.yml', max_batch=max_batch,
-                              can_write_workflows=app, dispatch_nightly=not app)
+                              can_write_workflows=app, dispatch_nightly=not app,
+                              refresh_workflows=('generate.yml', 'screenshots.yml'))
         return train.Train(self.github, train.Git(self.work), self.repo, config, now=lambda: self.now)
 
     def cars(self):
@@ -327,6 +330,28 @@ class TrainTest(unittest.TestCase):
         self.assertEqual(self.github.statuses[second][-1], 'success')
         self.assertIsNone(self.github.branch_sha(train.TRAIN_BRANCH))
         self.assertIn(('nightly.yml', 'main'), self.github.dispatched)
+
+    def test_landing_dispatches_the_refresh_workflows_on_main(self):
+        self.open_pull(1, {'b.txt': 'b1\n'})
+        self.make_train().tick()
+        self.finish_run('success')
+        self.make_train().tick()
+        self.assertIn(('generate.yml', 'main'), self.github.dispatched)
+        self.assertIn(('screenshots.yml', 'main'), self.github.dispatched)
+
+    def test_a_landing_of_nothing_but_a_refresh_does_not_refresh_again(self):
+        self.open_pull(1, {'shot.png': 'new\n'}, author=BOT, head_ref=train.REFRESH_BRANCH)
+        self.make_train().tick()
+        self.assertEqual(self.cars(), [1])
+        self.finish_run('success')
+        self.make_train().tick()
+        self.assertEqual([m[0] for m in self.github.merged], [1])
+        self.assertNotIn(('generate.yml', 'main'), self.github.dispatched)
+
+    def test_automation_pull_from_a_fork_is_not_eligible(self):
+        self.open_pull(1, {'shot.png': 'new\n'}, author=BOT, head_repo=FORK_ID)
+        self.make_train().tick()
+        self.assertEqual(self.cars(), [])
 
     def test_pull_that_changed_after_boarding_stops_the_landing_there(self):
         self.open_pull(1, {'b.txt': 'b1\n'})

@@ -210,7 +210,7 @@ train, which merges a pull request only once its batch passed the full battery.
 | Push to a working branch         | `smoke.yml` — the reduced battery: one OS, fast tests only. And `generate.yml` — regenerates the derived files (screenshots, tables, docs), commits them **straight back onto that branch** and dispatches `smoke.yml` again. | two small jobs |
 | Pull request opened              | Nothing new. A green `smoke.yml` on its head is its ticket to board the train; a fork's pull request runs `smoke.yml` itself.                                                                                                 | —              |
 | The merge train                  | `train.yml` — squashes up to eight eligible pull requests onto `main`, runs `ci.yml` (every OS, every category, coverage) **once on the batch**, and merges them. Yours automatically, anybody else's after you comment `/merge`. | the matrix, once per batch |
-| Merge to `main`                  | `nightly.yml` — builds and publishes the nightly. It does not re-test.                                                                                                                                                          | one build      |
+| Merge to `main`                  | `nightly.yml` — builds and publishes the nightly. It does not re-test. And `generate.yml` again, on `main`: what changed comes back as a `generated` pull request the next train merges, so docs and images never lag behind. | one build + one small job |
 | Manual dispatch                  | `release.yml` — runs CI itself, packs, publishes, tags.                                                                                                                                                                         | everything     |
 
 The train is what turns a backlog into a stream. Pull requests that turn green while a batch runs wait
@@ -296,11 +296,14 @@ image. For example:
 on:
   push:
     branches-ignore: [main, merge-train]
+  # The merge train dispatches it on main after every landing; commit-generated-file then proposes
+  # whatever changed as a `generated` pull request, which the next train merges.
+  workflow_dispatch: {}
 
 permissions:
   actions: write
   contents: write
-  pull-requests: read
+  pull-requests: write
 
 jobs:
   screenshots:

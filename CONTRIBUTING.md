@@ -202,7 +202,8 @@ Three properties of this split are not negotiable:
   whatever event made it, and a skipped run does not count. The gate is `smoke.yml`; a repo without a
   reduced tier passes `gate-workflow: ci.yml` and keeps `ci.yml` on its working-branch pushes;
 - its head commit carries no failed `train/full` status (see *Failure*);
-- either the repository owner opened it from a branch of this repository, **or** the owner commented
+- either the repository owner or its own automation (`github-actions[bot]`) opened it from a branch
+  of this repository, **or** the owner commented
   `/merge` on it after its current head was pushed. Identity is the numeric account id, never the
   login. A push after the comment voids it: the owner approves a commit, not a pull request;
 - it changes nothing under `.github/workflows/`, unless the `MERGE_TRAIN_APP_ID` /
@@ -229,6 +230,19 @@ GitHub's reason, and the landing stops there too.
 Afterwards the tree of `main` is compared with the tested tree, and a mismatch is reported as a
 failed check and re-tested by dispatching the full workflow on `main`. The nightly is dispatched,
 because a merge made with `GITHUB_TOKEN` fires no `push` event.
+
+**Refresh.** Documents and images on `main` must never lag behind the code. Every pull request
+regenerates its own on its branch (`generate.yml` on push), but two pull requests landing together
+can each be right alone and stale together. So after every landing the train dispatches the repo's
+refresh workflows (`refresh-workflows`, default `generate.yml`; one the repo does not have is
+skipped) on the default branch — unless everything that landed was itself a refresh, which would
+loop. A refresh workflow regenerates the whole derived set and commits each file through
+`commit-generated-file`, which on the default branch does not commit there: it commits onto the
+`generated/refresh` branch (reset to the default branch first when that moved on), opens a pull
+request labelled `generated` if none is open, and dispatches the gate on it. That pull request comes
+from a branch of this repository and was opened by its own automation (`github-actions[bot]`), so it
+is eligible like the owner's own and rides the next train. A file whose content is already on the
+branch is not committed again, so a deterministic generator settles after one round.
 
 **Failure.** A failed full run is re-run once (failed jobs only), because the commonest red is a
 flaky runner. If it fails again:

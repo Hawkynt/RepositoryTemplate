@@ -35,6 +35,13 @@ on:
         description: 'Most pull requests one train carries.'
         type: number
         default: 8
+      refresh-workflows:
+        description: >-
+          Space-separated workflows dispatched on the default branch after a landing, to regenerate
+          documents and images; they propose the result as a pull request through
+          commit-generated-file. A name the repo does not have is skipped.
+        type: string
+        default: generate.yml
     secrets:
       MERGE_TRAIN_APP_ID:
         description: 'Optional GitHub App id. With it, pull requests that change workflows merge too.'
@@ -94,3 +101,4 @@ jobs:
           full-workflow: ${{ inputs.full-workflow }}
           nightly-workflow: ${{ inputs.nightly-workflow }}
           max-batch: ${{ inputs.max-batch }}
+          refresh-workflows: ${{ inputs.refresh-workflows }}
