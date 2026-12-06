@@ -34,8 +34,10 @@
 > the implementation. This is the hook, so no hedging and no feature list; the sections below have room.
 
 <!--
-  GUI repositories: exactly ONE image here, the shot that makes a reader want the rest. The full tour
-  belongs under "## 🖼️ Screenshots" further down. Non-GUI repositories delete this line.
+  Exactly ONE image here, in every repository: the shot that makes a reader want the rest. A GUI
+  repository shows its main window and keeps the full tour under "## 🖼️ Screenshots" further down.
+  Any other repository shows a real hook if it has one (a diagram, a sample of the output), and
+  otherwise the card repo-hero generates from this README: ![{{REPO}}](docs/hero.svg)
 -->
 ![The main window](screenshots/main.png)
 

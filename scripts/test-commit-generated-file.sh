@@ -14,7 +14,7 @@ case "$*" in
   *"actions/workflows/smoke.yml"*) [ -n "$HAS_SMOKE" ];;
   *"git/ref/heads/generated/refresh"*) [ -n "$REFRESH_EXISTS" ];;
   *"compare/generated/refresh..."*) echo "${BEHIND:-0}";;
-  *"contents/f.txt?ref="*) [ -n "$BLOB" ] && echo "$BLOB" || exit 1;;
+  *"contents/f.txt?ref="*|*"contents/shots/"*) [ -n "$BLOB" ] && echo "$BLOB" || exit 1;;
   *"pulls?head="*) echo "${OPEN_PR:-0}";;
   *"-X POST repos/o/r/pulls "*) echo 5;;
   "api -X PUT"*) cat >/dev/null; echo "committed 12345678, verified=true";;
@@ -57,4 +57,11 @@ expect 'an open refresh pull request is not opened twice'        '!-X POST repos
 run main REFRESH_EXISTS=1 BLOB="$(cd "$work/repo" && echo new | git hash-object --stdin)"
 expect 'content already on the branch is not committed again'    '!-X PUT'
 expect '... and dispatches nothing'                               '!workflow run'
+echo new > f.txt; mkdir -p shots; echo a > shots/a.png; echo b > shots/b.png; : > "$work/calls"
+env PATH="$work/bin:$PATH" CALLS="$work/calls" GH_TOKEN=x GITHUB_REPOSITORY=o/r GITHUB_REF_NAME=topic \
+    GITHUB_HEAD_REF= GITHUB_SHA=abc FILE='f.txt shots/*.png' MESSAGE='+ gen' HAS_SMOKE=1 DISPATCH=smoke.yml \
+    bash "$script" > /dev/null 2>&1 || echo "     (the script exited non-zero)"
+expect 'several files and a glob are each committed'            'contents/shots/b.png -f message'
+expect '... the plain one too'                                   'contents/f.txt -f message'
+[ "$(grep -c 'workflow run' "$work/calls")" = 1 ] && echo "ok   ... and the gate is dispatched once" || { echo "FAIL ... and the gate is dispatched once"; failures=$((failures + 1)); }
 exit "$failures"

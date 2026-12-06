@@ -10,6 +10,7 @@ heading-missing	1	🛠️ Building
 heading-missing	1	🧭 Vision
 heading-name	13	
 heading-order	28	
+hero-missing	6	
 license-body	24	
 license-not-last	47	
 link-broken-relative	22	SPEC.md

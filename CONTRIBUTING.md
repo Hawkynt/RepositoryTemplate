@@ -261,9 +261,11 @@ workflow runs of a fork waiting for approval, and clears a failed `train/full` s
 
 **The `main` ruleset.** Applied by `scripts/apply-ruleset.sh` to every repository with a train: no
 deletion, no force push, linear history, signed commits, changes through a pull request, squash only,
-and the required status `train/full`. Nobody bypasses it, automation included — `release.yml`
-proposes its CHANGELOG through `commit-generated-file` like any generated file, and the train merges
-it. Merges made through the API are signed by GitHub, so the signature rule holds.
+and the required status `train/full`. Automation never bypasses it — `release.yml` proposes its
+CHANGELOG through `commit-generated-file` like any generated file, and the train merges it. The admin
+role may bypass the checks on a pull request, never on a push: that is how a `merge-manually` pull
+request (one changing `.github/workflows` without the App secrets) gets merged — by hand, but still
+as a pull request. Merges made through the API are signed by GitHub, so the signature rule holds.
 
 **Security.** The full run executes the code of every boarded pull request, including a fork's the
 owner approved. `ci.yml` therefore gets `contents: read` and no secrets; the train job, which holds

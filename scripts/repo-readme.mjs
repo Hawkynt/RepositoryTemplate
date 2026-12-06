@@ -17,7 +17,7 @@
 // Options:
 //   --repo <owner/name>   slug the badges and the H1 are checked against. Defaults to
 //                         $GITHUB_REPOSITORY, then to the basename of the root.
-//   --gui                 the repo ships a GUI: a hero image and "## 🖼️ Screenshots" become required
+//   --gui                 the repo ships a GUI: "## 🖼️ Screenshots" becomes required (every repo needs a hero image)
 //   --allow <rule[:arg]>  waive one rule, or one argument of it (repeatable). `--allow
 //                         'heading-missing:🛠️ Building'` waives that one section, not all of them.
 //   --license <spdx>      expected licence id (default: LGPL-3.0-or-later)
@@ -457,13 +457,12 @@ function checkHero(lines, pitchEnd, ctx, report) {
     if (/!\[[^\]]*\]\([^)]*\)/.test(lines[i]) && !/img\.shields\.io|badge\.svg/.test(lines[i]))
       images.push(i + 1);
 
-  // Only GUI repos are *required* to carry one. Any repo may: a logo, a diagram, a sample of the
-  // output are all legitimate hooks, and flagging them taught nobody anything.
-  if (!ctx.gui) return;
-
+  // Every repo carries one. A GUI repo shows its main window; any other repo a real hook — a
+  // diagram, a sample of the output — or else the card repo-hero renders from this README.
   if (images.length === 0)
-    report.error('hero-missing', limit,
-      'a GUI repo shows one image under the pitch — the shot that makes a reader want the rest.');
+    report.error('hero-missing', limit, ctx.gui
+      ? 'a GUI repo shows one image under the pitch — the shot that makes a reader want the rest.'
+      : 'every repo shows one image under the pitch; without a UI, use the card repo-hero generates (docs/hero.svg).');
   else if (images.length > 1)
     report.error('hero-multiple', images[1],
       `${images.length} images under the pitch; exactly one is the hook. The rest belong in '## 🖼️ Screenshots'.`);
@@ -878,7 +877,10 @@ function selfTest(verbose) {
   ok('a placeholder is caught', rulesFor(good.replace('Example', '{{REPO}}')).has('placeholder'));
 
   const gui = fs.readFileSync(path.join(FIXTURES, 'gui-no-shots.md'), 'utf8');
-  ok('the GUI fixture is clean without --gui', rulesFor(gui).size === 0);
+  ok('a repo without a hero image is caught, GUI or not',
+    [...rulesFor(gui)].join() === 'hero-missing');
+  ok('a generated hero card satisfies a repo without a UI',
+    rulesFor(gui.replace(/^(> .*)$/m, '$1\n\n![Example](docs/hero.svg)')).size === 0);
   ok('a GUI repo without a hero image is caught', rulesFor(gui, { gui: true }).has('hero-missing'));
   ok('a GUI repo without screenshots is caught', rulesFor(gui, { gui: true }).has('heading-missing'));
 

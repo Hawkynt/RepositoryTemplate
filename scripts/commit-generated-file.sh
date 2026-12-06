@@ -62,45 +62,68 @@ if [ "$branch" = "$default_branch" ]; then
   branch=$refresh
 fi
 
-if [ ! -f "$FILE" ]; then
-  echo "::error::$FILE does not exist — the step that generates it produced nothing."
-  exit 1
-fi
-
-# status, not diff: a file the repository does not track yet is invisible to `git diff`.
-if [ -z "$refresh" ] && [ -z "$(git status --porcelain -- "$FILE")" ]; then
-  echo "::notice::$FILE is unchanged."
-  exit 0
-fi
-
-if [ -n "$VOLATILE" ]; then
-  committed=$(mktemp); regenerated=$(mktemp)
-  trap 'rm -f "$committed" "$regenerated"' EXIT
-  git show "HEAD:$FILE" 2>/dev/null | grep -vE "$VOLATILE" > "$committed" || true
-  grep -vE "$VOLATILE" "$FILE" > "$regenerated" || true
-  if cmp -s "$committed" "$regenerated"; then
-    echo "::notice::$FILE differs only in lines matching /$VOLATILE/ — nothing worth committing."
-    exit 0
+# FILE may name several paths and globs, separated by blanks: each changed file becomes its own
+# signed commit, and the refresh pull request and the gate dispatch below happen once for all of them.
+committed=
+commit_one() {
+  local FILE=$1
+  if [ ! -f "$FILE" ]; then
+    echo "::error::$FILE does not exist — the step that generates it produced nothing."
+    return 1
   fi
-fi
 
-# The blob sha the branch currently has for this path; the contents API needs it to replace rather
-# than create. Legitimately empty when the file is not committed yet.
-blob=$(gh api "repos/$GITHUB_REPOSITORY/contents/$FILE?ref=$branch" --jq '.sha' 2>/dev/null || true)
-if [ -n "$blob" ] && [ "$blob" = "$(git hash-object -- "$FILE")" ]; then
-  echo "::notice::$FILE is already on $branch as regenerated — nothing to commit."
-  exit 0
-fi
+  # status, not diff: a file the repository does not track yet is invisible to `git diff`.
+  if [ -z "$refresh" ] && [ -z "$(git status --porcelain -- "$FILE")" ]; then
+    echo "::notice::$FILE is unchanged."
+    return 0
+  fi
 
-# The payload goes in on stdin. Passed as an argument it dies at about 32K on Windows, and a 300K
-# screenshot needs 400K of base64. @- is read verbatim, so a payload cannot be mistaken for a number.
-args=(-X PUT "repos/$GITHUB_REPOSITORY/contents/$FILE"
-      -f message="$MESSAGE" -f branch="$branch" -F content=@-)
-if [ -n "$blob" ]; then
-  args+=(-f sha="$blob")
-fi
-base64 -w0 "$FILE" \
-  | gh api "${args[@]}" --jq '"committed \(.commit.sha[0:8]) to '"$branch"', verified=\(.commit.verification.verified)"'
+  if [ -n "$VOLATILE" ]; then
+    local before after
+    before=$(mktemp); after=$(mktemp)
+    git show "HEAD:$FILE" 2>/dev/null | grep -vE "$VOLATILE" > "$before" || true
+    grep -vE "$VOLATILE" "$FILE" > "$after" || true
+    if cmp -s "$before" "$after"; then
+      rm -f "$before" "$after"
+      echo "::notice::$FILE differs only in lines matching /$VOLATILE/ — nothing worth committing."
+      return 0
+    fi
+    rm -f "$before" "$after"
+  fi
+
+  # The blob sha the branch currently has for this path; the contents API needs it to replace rather
+  # than create. Legitimately empty when the file is not committed yet.
+  local blob
+  blob=$(gh api "repos/$GITHUB_REPOSITORY/contents/$FILE?ref=$branch" --jq '.sha' 2>/dev/null || true)
+  if [ -n "$blob" ] && [ "$blob" = "$(git hash-object -- "$FILE")" ]; then
+    echo "::notice::$FILE is already on $branch as regenerated — nothing to commit."
+    return 0
+  fi
+
+  # The payload goes in on stdin. Passed as an argument it dies at about 32K on Windows, and a 300K
+  # screenshot needs 400K of base64. @- is read verbatim, so a payload cannot be mistaken for a number.
+  local args=(-X PUT "repos/$GITHUB_REPOSITORY/contents/$FILE"
+              -f message="$MESSAGE" -f branch="$branch" -F content=@-)
+  if [ -n "$blob" ]; then
+    args+=(-f sha="$blob")
+  fi
+  base64 -w0 "$FILE" \
+    | gh api "${args[@]}" --jq '"committed \(.commit.sha[0:8]) to '"$branch"', verified=\(.commit.verification.verified)"'
+  committed=1
+}
+
+shopt -s nullglob
+failed=
+for pattern in $FILE; do
+  matches=($pattern)
+  [ ${#matches[@]} -gt 0 ] || matches=("$pattern")   # a literal path that does not exist reports itself
+  for file in "${matches[@]}"; do
+    commit_one "$file" || failed=1
+  done
+done
+shopt -u nullglob
+[ -z "$failed" ] || exit 1
+[ -n "$committed" ] || exit 0
 
 if [ -n "$refresh" ] && [ "$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=${GITHUB_REPOSITORY%%/*}:$refresh&state=open" --jq length)" = 0 ]; then
   gh api -X POST "repos/$GITHUB_REPOSITORY/labels" -f name=generated -f color=ededed --silent 2>/dev/null || true

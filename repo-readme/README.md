@@ -55,7 +55,8 @@ deeper; and everything a *contributor* needs closes the file.
 
 > One-paragraph pitch — what it is and why someone would want it.
 
-![Main window](screenshots/main.png)   ← GUI repos: exactly ONE hero image, no heading
+![Main window](screenshots/main.png)   ← exactly ONE hero image, no heading: GUI repos their main
+                                         window, any other repo docs/hero.svg from repo-hero
 
 ## 🧭 Vision
 …
@@ -69,8 +70,11 @@ Blocking:
   repository. A generated repo whose badges still name `RepositoryTemplate`, or a renamed repo whose
   badges now 404, is the commonest real defect and this is the rule that catches it.
 - A one-paragraph `>` pitch under the badges.
-- For a GUI repo, exactly one image between the pitch and the first section, and a
-  `## 🖼️ Screenshots` section that actually contains images.
+- Exactly one image between the pitch and the first section, in every repository. A GUI repo shows
+  its main window. Any other repo shows a real hook if it has one — a diagram, a sample of the output —
+  and otherwise the card `repo-hero` renders from the README itself (`docs/hero.svg`), regenerated on
+  every push and after every merge, so it never disagrees with the pitch.
+- For a GUI repo, a `## 🖼️ Screenshots` section that actually contains images.
 - The required sections, present, named and decorated as the vocabulary says, and in the canonical
   order. No section said twice. `## 📜 License` last.
 - The Support and License bodies, byte for byte, with the sponsor and PayPal accounts read from

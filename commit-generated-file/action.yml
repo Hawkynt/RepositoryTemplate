@@ -7,7 +7,10 @@ description: >-
 
 inputs:
   file:
-    description: 'Repository-relative path. Your own step must already have regenerated it.'
+    description: >-
+      Repository-relative path, or several paths and globs separated by blanks (docs/screenshots/*.png).
+      Each changed file becomes its own signed commit; the gate is dispatched once. Your own step must
+      already have regenerated them.
     required: true
   message:
     description: 'Commit message. House style: starts with + - * # !'
@@ -18,6 +21,10 @@ inputs:
       timestamp. Without it a provenance stamp produces a commit on every push, forever.
     required: false
     default: ''
+  root:
+    description: 'The checkout the paths are relative to, for a repo checked out into a subfolder (actions/checkout path:).'
+    required: false
+    default: '.'
   dispatch:
     description: >-
       Workflow dispatched on the branch after a commit, so the new head gets the gate run the merge
@@ -42,4 +49,5 @@ runs:
         MESSAGE: ${{ inputs.message }}
         VOLATILE: ${{ inputs.volatile }}
         DISPATCH: ${{ inputs.dispatch }}
+      working-directory: ${{ inputs.root }}
       run: bash "${{ github.action_path }}/../scripts/commit-generated-file.sh"
