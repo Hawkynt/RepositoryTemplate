@@ -3,11 +3,12 @@ name: Self-test
 # The other workflows in this repo carry a `github.repository != 'Hawkynt/RepositoryTemplate'` guard
 # so they no-op inside the template itself. This one deliberately does NOT: it is the only thing that
 # exercises the shared tooling before `v1` moves, and `v1` ships instantly to every consuming repo.
+#
+# In this repo it is both the gate (on a working-branch push) and the full battery (dispatched by the
+# merge train on `merge-train`), because the template has no solution for smoke.yml and ci.yml.
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    branches-ignore: [main, merge-train]
   workflow_dispatch:
 
 permissions:
@@ -66,8 +67,8 @@ jobs:
             node --check "$f"
           done
 
-      - name: Test post-CI merge safeguards
-        run: python3 merge-tested-pr/test_merge.py
+      - name: Test the merge train
+        run: python3 merge-train/test_train.py
 
       - name: version.pl reports a version for this repo
         run: perl scripts/version.pl --build

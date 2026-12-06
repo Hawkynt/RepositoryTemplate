@@ -30,9 +30,13 @@ in the commit body.
    `dotnet test ProjectName.sln -c Release` until green (CI runs the same on ubuntu + windows). New
    behaviour is test-first (TDD): add the failing test, then make it pass. While iterating,
    `--filter "TestCategory!=Slow"` is the fast tier (`TestCategory`, not `Category` - see CONTRIBUTING.md); run the whole suite before you push.
-2. **Commit** (rules above) and **push**.
-3. **Wait for CI**; on `main` a green CI triggers the nightly (dated prerelease + GFS prune). Fix and
-   loop until everything is green.
+2. **Commit** (rules above), **push** to a working branch, and open a pull request to `main`. Never
+   push to `main`: the merge train is the only way in.
+3. **Wait for the smoke run** (the reduced battery). Once it is green the merge train batches the
+   pull request with the others, runs the full battery once on the batch and merges it — your own
+   pull requests automatically, anybody else's after the owner comments `/merge`. A red full run comes
+   back as a failed `train/full` status and a comment with the run link: fix and push again. A merge
+   triggers the nightly (dated prerelease + GFS prune). See CONTRIBUTING.md, "The merge train".
 
 Stable releases are **manual** (`gh workflow run release.yml`) — never cut one unless explicitly
 asked.
@@ -44,7 +48,7 @@ the fast test somebody forgets to tag would drop out silently. A test opts out w
 kind, expensive in practice) or with one of the tiers that are slow by nature: `EndToEnd`,
 `OsIntegration`, `ExternalInterop`, `PolyglotInterop`, `Performance`.
 
-Opting out **defers** a test; it never skips one. The pull request runs everything.
+Opting out **defers** a test; it never skips one. The merge train's full battery runs everything.
 
 - A fast-tier test finishes in well under a second. If yours does not, make it so or tag it `Slow`.
 - A test that reads a RATE — CPU against wall-clock, allocations per operation — needs a sustained
