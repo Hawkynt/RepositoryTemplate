@@ -259,9 +259,11 @@ run is cancelled and the train reassembled.
 workflow runs of a fork waiting for approval, and clears a failed `train/full` status. Anyone else's
 `/merge` is ignored.
 
-**The `main` ruleset.** Applied by `scripts/apply-ruleset.sh`: no deletion, no force push, linear
-history, signed commits, changes through a pull request, squash only, and the required status
-`train/full`. Merges made through the API are signed by GitHub, so the signature rule holds.
+**The `main` ruleset.** Applied by `scripts/apply-ruleset.sh` to every repository with a train: no
+deletion, no force push, linear history, signed commits, changes through a pull request, squash only,
+and the required status `train/full`. Nobody bypasses it, automation included — `release.yml`
+proposes its CHANGELOG through `commit-generated-file` like any generated file, and the train merges
+it. Merges made through the API are signed by GitHub, so the signature rule holds.
 
 **Security.** The full run executes the code of every boarded pull request, including a fork's the
 owner approved. `ci.yml` therefore gets `contents: read` and no secrets; the train job, which holds

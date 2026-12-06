@@ -5,8 +5,8 @@
 #   - one ruleset on the default branch, "main through the merge train": no deletion, no force push,
 #     linear history, signed commits, changes only through a pull request, and the required status
 #     `train/full`, which only the train sets;
-#   - GitHub Actions may bypass it: release.yml pushes its CHANGELOG commit straight onto main. People
-#     cannot; they go through a pull request and the train;
+#   - nobody bypasses it, automation included: release.yml proposes its CHANGELOG as a pull request
+#     like any other generated file;
 #   - workflows may open pull requests: the refresh after a landing proposes regenerated documents
 #     and images as one, and the train merges it;
 #   - the rulesets and classic branch protection it replaces are removed.
@@ -30,7 +30,7 @@ for repo in "$@"; do
   ruleset=$(jq -n --arg name "$NAME" '{
     name: $name, target: "branch", enforcement: "active",
     conditions: {ref_name: {include: ["~DEFAULT_BRANCH"], exclude: []}},
-    bypass_actors: [{actor_id: 15368, actor_type: "Integration", bypass_mode: "always"}],
+    bypass_actors: [],
     rules: [
       {type: "deletion"}, {type: "non_fast_forward"}, {type: "required_linear_history"},
       {type: "required_signatures"},
