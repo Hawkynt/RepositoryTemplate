@@ -66,6 +66,9 @@ jobs:
             node --check "$f"
           done
 
+      - name: Test post-CI merge safeguards
+        run: python3 merge-tested-pr/test_merge.py
+
       - name: version.pl reports a version for this repo
         run: perl scripts/version.pl --build
 

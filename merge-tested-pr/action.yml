@@ -1,0 +1,11 @@
+name: Merge tested pull request
+description: Squash-merge the repository owner's pull request after its native CI succeeds.
+
+runs:
+  using: composite
+  steps:
+    - name: Merge the tested head
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/merge.py"
+      env:
+        GH_TOKEN: ${{ github.token }}
