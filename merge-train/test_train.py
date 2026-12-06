@@ -448,18 +448,36 @@ print('gh: HTTP 404 ' + path, file=sys.stderr); sys.exit(1)
         return {'event': event, 'status': status, 'conclusion': conclusion, 'created_at': created,
                 'head_branch': branch, 'head_repository': {'id': repo}}
 
-    def test_gate_counts_the_push_run_for_an_own_branch_and_ignores_the_skipped_pull_request_run(self):
+    def test_gate_ignores_a_skipped_run_and_takes_the_newest_real_one(self):
+        # smoke.yml skips its job on the pull_request event of a branch of this repo: such a run says
+        # nothing about the head, whichever is newest.
         self.routes({'repos/owner/project/actions/workflows/smoke.yml/runs': [{'workflow_runs': [
-            self.run_of('push', 'failure', '2026-01-01T00:00:00Z'),
-            self.run_of('pull_request', 'success', '2026-01-01T00:01:00Z')]}]})
-        self.assertFalse(self.github.gate_ok(self.own))
-        self.assertTrue(self.github.gate_ok(self.fork))
-
-    def test_gate_takes_the_newest_run(self):
-        self.routes({'repos/owner/project/actions/workflows/smoke.yml/runs': [{'workflow_runs': [
-            self.run_of('push', 'failure', '2026-01-01T00:00:00Z'),
-            self.run_of('workflow_dispatch', 'success', '2026-01-01T00:05:00Z')]}]})
+            self.run_of('push', 'success', '2026-01-01T00:00:00Z'),
+            self.run_of('pull_request', 'skipped', '2026-01-01T00:01:00Z')]}]})
         self.assertTrue(self.github.gate_ok(self.own))
+
+    def test_gate_is_red_when_the_newest_real_run_failed(self):
+        self.routes({'repos/owner/project/actions/workflows/smoke.yml/runs': [{'workflow_runs': [
+            self.run_of('push', 'success', '2026-01-01T00:00:00Z'),
+            self.run_of('pull_request', 'failure', '2026-01-01T00:01:00Z')]}]})
+        self.assertFalse(self.github.gate_ok(self.fork))
+
+    def test_gate_waits_for_a_run_in_progress(self):
+        self.routes({'repos/owner/project/actions/workflows/smoke.yml/runs': [{'workflow_runs': [
+            self.run_of('push', 'success', '2026-01-01T00:00:00Z'),
+            self.run_of('workflow_dispatch', None, '2026-01-01T00:05:00Z', status='in_progress')]}]})
+        self.assertFalse(self.github.gate_ok(self.own))
+
+    def test_gate_counts_a_pull_request_run_for_an_own_branch(self):
+        # A repo whose ci.yml is its gate runs it on the pull_request event for its own branches too.
+        self.routes({'repos/owner/project/actions/workflows/smoke.yml/runs': [{'workflow_runs': [
+            self.run_of('pull_request', 'success', '2026-01-01T00:01:00Z')]}]})
+        self.assertTrue(self.github.gate_ok(self.own))
+
+    def test_gate_without_any_run_is_red(self):
+        self.routes({'repos/owner/project/actions/workflows/smoke.yml/runs': [{'workflow_runs': [
+            self.run_of('pull_request', 'skipped', '2026-01-01T00:01:00Z')]}]})
+        self.assertFalse(self.github.gate_ok(self.own))
 
     def test_push_time_comes_only_from_runs_of_this_pull_requests_branch(self):
         self.routes({'repos/owner/project/actions/runs': [{'workflow_runs': [

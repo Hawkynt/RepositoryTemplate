@@ -360,13 +360,11 @@ class GitHub:
         return self.to_pull(data) if data['state'] == 'open' else None
 
     def gate_ok(self, pull):
-        # A fork's head is tested by the pull_request event; a branch of this repo by its push (or by a
-        # dispatch after generate.yml committed onto it). The other event's run, if any, skipped its
-        # job and proves nothing.
-        own = pull.head_repo_id == self.repo.id
-        events = {'push', 'workflow_dispatch'} if own else {'pull_request'}
+        # The newest run of the gate workflow on exactly this head decides, whatever event made it. A
+        # skipped run is no run: smoke.yml skips its job on the pull_request event of a branch of this
+        # repo, because the push already ran it.
         runs = [r for r in self.api(f'actions/workflows/{self.gate}/runs?head_sha={pull.head_sha}&per_page=50')
-                ['workflow_runs'] if r['event'] in events]
+                ['workflow_runs'] if r['conclusion'] != 'skipped']
         if not runs:
             return False
         latest = max(runs, key=lambda r: r['created_at'])

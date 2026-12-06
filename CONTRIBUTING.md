@@ -198,7 +198,9 @@ Three properties of this split are not negotiable:
 **Boarding.** A pull request is *eligible* when all of these hold:
 
 - it is open, not a draft, targets the default branch, and has no `train:hold` label;
-- the gate workflow (`smoke.yml` by default) succeeded on its current head commit;
+- the gate workflow succeeded on its current head commit: the newest run of it on that head decides,
+  whatever event made it, and a skipped run does not count. The gate is `smoke.yml`; a repo without a
+  reduced tier passes `gate-workflow: ci.yml` and keeps `ci.yml` on its working-branch pushes;
 - its head commit carries no failed `train/full` status (see *Failure*);
 - either the repository owner opened it from a branch of this repository, **or** the owner commented
   `/merge` on it after its current head was pushed. Identity is the numeric account id, never the
