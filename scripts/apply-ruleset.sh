@@ -5,6 +5,10 @@
 #   - one ruleset on the default branch, "main through the merge train": no deletion, no force push,
 #     linear history, signed commits, changes only through a pull request, and the required status
 #     `train/full`, which only the train sets;
+#   - nobody bypasses it, automation included: release.yml proposes its CHANGELOG as a pull request
+#     like any other generated file;
+#   - workflows may open pull requests: the refresh after a landing proposes regenerated documents
+#     and images as one, and the train merges it;
 #   - the rulesets and classic branch protection it replaces are removed.
 # Run it only after the repository's train.yml is on its default branch, or nothing can merge.
 #
@@ -19,6 +23,9 @@ for repo in "$@"; do
     -F allow_squash_merge=true -F allow_merge_commit=false -F allow_rebase_merge=false \
     -F delete_branch_on_merge=true -F allow_update_branch=true \
     -f squash_merge_commit_title=PR_TITLE -f squash_merge_commit_message=PR_BODY
+
+  gh api --method PUT "repos/$repo/actions/permissions/workflow" --silent \
+    -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true
 
   ruleset=$(jq -n --arg name "$NAME" '{
     name: $name, target: "branch", enforcement: "active",

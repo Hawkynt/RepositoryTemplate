@@ -2,7 +2,8 @@ name: 'Commit a generated file back onto the branch'
 description: >-
   Put a regenerated file straight onto the working branch that was just pushed, with a GitHub-signed
   commit and no secret. The cheap half of the pipeline: by the time a pull request exists, the
-  derived files are already part of it.
+  derived files are already part of it. Run on the default branch (the refresh the merge train
+  dispatches after a landing) it proposes the file on `generated/refresh` as a pull request instead.
 
 inputs:
   file:
