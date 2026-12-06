@@ -295,7 +295,7 @@ image. For example:
 ```yaml
 on:
   push:
-    branches-ignore: [main]
+    branches-ignore: [main, merge-train]
 
 permissions:
   actions: write

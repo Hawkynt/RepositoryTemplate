@@ -70,6 +70,9 @@ jobs:
       - name: Test the merge train
         run: python3 merge-train/test_train.py
 
+      - name: Test commit-generated-file
+        run: bash scripts/test-commit-generated-file.sh
+
       - name: version.pl reports a version for this repo
         run: perl scripts/version.pl --build
 
