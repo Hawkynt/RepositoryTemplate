@@ -5,8 +5,10 @@
 #   - one ruleset on the default branch, "main through the merge train": no deletion, no force push,
 #     linear history, signed commits, changes only through a pull request, and the required status
 #     `train/full`, which only the train sets;
-#   - nobody bypasses it, automation included: release.yml proposes its CHANGELOG as a pull request
-#     like any other generated file;
+#   - automation never bypasses it: release.yml proposes its CHANGELOG as a pull request like any other
+#     generated file. The admin role may bypass the checks on a pull request — never on a push — for
+#     the one case the train cannot land without an App token: a pull request labelled merge-manually
+#     because it changes .github/workflows;
 #   - workflows may open pull requests: the refresh after a landing proposes regenerated documents
 #     and images as one, and the train merges it;
 #   - the rulesets and classic branch protection it replaces are removed.
@@ -30,7 +32,7 @@ for repo in "$@"; do
   ruleset=$(jq -n --arg name "$NAME" '{
     name: $name, target: "branch", enforcement: "active",
     conditions: {ref_name: {include: ["~DEFAULT_BRANCH"], exclude: []}},
-    bypass_actors: [],
+    bypass_actors: [{actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "pull_request"}],
     rules: [
       {type: "deletion"}, {type: "non_fast_forward"}, {type: "required_linear_history"},
       {type: "required_signatures"},
