@@ -81,6 +81,10 @@ jobs:
       - name: repo-readme self-test
         run: node scripts/repo-readme.mjs --self-test
 
+      # The card every repository without a UI shows under its pitch. Golden SVG, byte for byte.
+      - name: repo-hero self-test
+        run: node scripts/repo-hero.mjs --self-test
+
       # This repo's README is the one document the checker is guaranteed to be run against, so a rule
       # regression cannot reach `v1` — which ships instantly to every consuming repo — without failing
       # here first. The waiver is real: a template has nothing to build, and inventing a section that

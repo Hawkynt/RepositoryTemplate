@@ -19,6 +19,8 @@
 
 > The fixture the repo-readme self-test measures every mutation against — a README that follows the house convention exactly, so that changing one thing about it fails exactly one rule.
 
+![Example](docs/hero.svg)
+
 ## 🧭 Vision
 
 One paragraph on what this is for and where it is going.
