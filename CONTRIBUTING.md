@@ -145,7 +145,7 @@ Workflows live in `.github/workflows/`:
 | `smoke.yml` | push to a working branch; a pull request from a fork | The reduced battery, and the gate a pull request needs to board the train. One OS, fast tests only. Minutes. |
 | `generate.yml` | push to a working branch | Refreshes derived files (screenshots, references), commits them onto the branch, then dispatches `smoke.yml` for the new head. |
 | `ci.yml` | dispatched by the train on `merge-train`; called by `release.yml` | The full battery. Every OS, every category, coverage. Never on a pull request. |
-| `train.yml` | a finished Smoke or CI run, the `wake-train` job of a dispatched one, a `/merge` comment, every 30 minutes | The merge train: batches the eligible pull requests, runs `ci.yml` once on the batch, merges it. A run started with `GITHUB_TOKEN` (the train's own full run, Generate's smoke run) fires no `workflow_run` event and the schedule is best-effort, so `ci.yml`, `smoke.yml` and `self-test.yml` end in a `wake-train` job that dispatches `train.yml` when they were dispatched. |
+| `train.yml` | a finished Smoke or CI run, the `wake-train` job of a dispatched one, a `/merge` comment, every 30 minutes | The merge train: batches the eligible pull requests, runs `ci.yml` once on the batch, merges it. A run started with `GITHUB_TOKEN` (the train's own full run, Generate's smoke run) fires no `workflow_run` event and the schedule is best-effort, so the train's own `wake` job waits for such runs and dispatches `train.yml` when they are done (see *Waking*); `ci.yml`, `smoke.yml` and `self-test.yml` also end in a `wake-train` job that does the same. |
 | `_build.yml` | called by release/nightly | Shared build/pack step so both paths produce identical artifacts. |
 | `nightly.yml` | after the train merges into `main` | Dated `nightly-YYYYMMDD` prerelease, GFS-pruned. |
 | `release.yml` | manual dispatch | Cuts a dated `vYYYYMMDD` release; publishes NuGet packages when configured. |
@@ -254,6 +254,15 @@ flaky runner. If it fails again:
 
 **Staleness.** If `main` moved under a running train (a human merge through the ruleset bypass), the
 run is cancelled and the train reassembled.
+
+**Waking.** A run started with `GITHUB_TOKEN` — the train's own full run, Generate's dispatch of the
+gate — fires no `workflow_run` event, and GitHub drops most runs of the 30-minute schedule. So every
+train run ends in a `wake` job of `merge-train.yml` itself, outside the train's concurrency group: it
+looks for dispatched runs of the gate or full workflow that are still queued or running, waits until
+they are all done (at most 50 minutes), and then dispatches the calling `train.yml` on the default
+branch. With nothing in flight it ends at once. Only the newest `wake` job waits; a newer one cancels
+it, and sees the same runs. A repo needs nothing in its own workflows for this; the `wake-train` jobs
+at the end of `ci.yml`, `smoke.yml` and `self-test.yml` are a faster path where a repo has them.
 
 **`/merge`.** Only from the owner, only on a pull request. It approves the current head, approves any
 workflow runs of a fork waiting for approval, and clears a failed `train/full` status. Anyone else's

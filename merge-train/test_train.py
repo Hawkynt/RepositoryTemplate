@@ -425,6 +425,61 @@ class TrainTest(unittest.TestCase):
         self.assertEqual(self.github.reactions, [])
 
 
+class WakeTest(unittest.TestCase):
+    """The `wake` job: waits for dispatched gate/full runs, then dispatches the caller's train."""
+
+    class Fake:
+        def __init__(self, in_flight, done_after):
+            self.in_flight, self.done_after, self.polls, self.dispatched = in_flight, done_after, 0, []
+
+        def dispatched_in_flight(self, workflow):
+            return list(self.in_flight.get(workflow, ()))
+
+        def run_done(self, run_id):
+            self.polls += 1
+            return self.polls >= self.done_after
+
+        def dispatch(self, workflow, ref):
+            self.dispatched.append((workflow, ref))
+
+    def wake(self, fake, deadline=3000):
+        clock = {'t': 0}
+        def sleep(seconds):
+            clock['t'] += seconds
+        return train.wake(fake, ('smoke.yml', 'ci.yml', ''), 'train.yml', 'main', sleep=sleep,
+                          now=lambda: clock['t'], deadline=deadline), clock['t']
+
+    def test_nothing_in_flight_ends_at_once_without_a_dispatch(self):
+        fake = self.Fake({}, 1)
+        self.assertEqual(self.wake(fake), (False, 0))
+        self.assertEqual(fake.dispatched, [])
+
+    def test_waits_for_a_dispatched_full_run_then_dispatches_the_train(self):
+        fake = self.Fake({'ci.yml': [11]}, 3)
+        woke, waited = self.wake(fake)
+        self.assertTrue(woke)
+        self.assertGreater(waited, 0)
+        self.assertEqual(fake.dispatched, [('train.yml', 'main')])
+
+    def test_waits_for_every_run_of_gate_and_full(self):
+        fake = self.Fake({'smoke.yml': [5], 'ci.yml': [11]}, 4)
+        self.assertTrue(self.wake(fake)[0])
+        self.assertGreaterEqual(fake.polls, 4)
+        self.assertEqual(fake.dispatched, [('train.yml', 'main')])
+
+    def test_a_run_that_never_ends_still_wakes_the_train_at_the_deadline(self):
+        fake = self.Fake({'ci.yml': [11]}, 10 ** 9)
+        woke, waited = self.wake(fake, deadline=600)
+        self.assertTrue(woke)
+        self.assertGreaterEqual(waited, 600)
+        self.assertEqual(fake.dispatched, [('train.yml', 'main')])
+
+    def test_the_caller_is_read_from_the_workflow_ref(self):
+        self.assertEqual(train.caller_workflow('owner/project/.github/workflows/train.yml@refs/heads/main'),
+                         'train.yml')
+        self.assertEqual(train.caller_workflow(''), 'train.yml')
+
+
 class GitHubAdapterTest(unittest.TestCase):
     """The production gateway, against a fake `gh` that answers from a route table."""
 
@@ -511,6 +566,20 @@ print('gh: HTTP 404 ' + path, file=sys.stderr); sys.exit(1)
         self.routes({'repos/owner/project/actions/workflows/smoke.yml/runs': [{'workflow_runs': [
             self.run_of('pull_request', 'success', '2026-01-01T00:01:00Z')]}]})
         self.assertTrue(self.github.gate_ok(self.own))
+
+    def test_in_flight_runs_are_the_dispatched_ones_not_yet_completed(self):
+        self.routes({'repos/owner/project/actions/workflows/ci.yml/runs': [{'workflow_runs': [
+            dict(self.run_of('workflow_dispatch', None, '2026-01-01T00:05:00Z', status='in_progress'), id=1),
+            dict(self.run_of('workflow_dispatch', None, '2026-01-01T00:06:00Z', status='queued'), id=2),
+            dict(self.run_of('workflow_dispatch', 'success', '2026-01-01T00:00:00Z'), id=3),
+            dict(self.run_of('push', None, '2026-01-01T00:07:00Z', status='in_progress'), id=4)]}]})
+        self.assertEqual(sorted(self.github.dispatched_in_flight('ci.yml')), [1, 2])
+        self.assertIn('event=workflow_dispatch', self.calls()[0][3])
+
+    def test_a_run_is_done_once_completed(self):
+        self.routes({'repos/owner/project/actions/runs/7': [{'status': 'in_progress'}, {'status': 'completed'}]})
+        self.assertFalse(self.github.run_done(7))
+        self.assertTrue(self.github.run_done(7))
 
     def test_gate_without_any_run_is_red(self):
         self.routes({'repos/owner/project/actions/workflows/smoke.yml/runs': [{'workflow_runs': [

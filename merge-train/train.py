@@ -270,6 +270,32 @@ class Train:
 
 # -- gateways ----------------------------------------------------------------------------------
 
+WAKE_POLL_SECONDS = 30
+WAKE_DEADLINE_SECONDS = 50 * 60
+
+
+def caller_workflow(workflow_ref):
+    # GITHUB_WORKFLOW_REF of a reusable workflow names its caller: owner/repo/.github/workflows/train.yml@ref
+    name = workflow_ref.split('@', 1)[0].rsplit('/', 1)[-1]
+    return name or 'train.yml'
+
+
+def wake(github, workflows, caller, ref, sleep=time.sleep, now=time.monotonic, deadline=WAKE_DEADLINE_SECONDS):
+    """CONTRIBUTING.md, "Waking": wait for the dispatched gate/full runs still in flight, then dispatch
+    the caller's train. A run started with GITHUB_TOKEN fires no workflow_run event, and the schedule is
+    best-effort. Returns whether the train was dispatched."""
+    pending = [run for workflow in dict.fromkeys(w for w in workflows if w)
+               for run in github.dispatched_in_flight(workflow)]
+    if not pending:
+        return False
+    start = now()
+    while pending and now() - start < deadline:
+        sleep(WAKE_POLL_SECONDS)
+        pending = [run for run in pending if not github.run_done(run)]
+    github.dispatch(caller, ref)
+    return True
+
+
 class Git:
     IDENTITY = {'GIT_AUTHOR_NAME': 'github-actions[bot]', 'GIT_COMMITTER_NAME': 'github-actions[bot]',
                 'GIT_AUTHOR_EMAIL': '41898282+github-actions[bot]@users.noreply.github.com',
@@ -437,6 +463,15 @@ class GitHub:
     def dispatch(self, workflow, ref):
         self.api(f'actions/workflows/{workflow}/dispatches', 'POST', {'ref': ref})
 
+    def dispatched_in_flight(self, workflow):
+        runs = self.api(f'actions/workflows/{workflow}/runs?event=workflow_dispatch&per_page=50',
+                        allow=(404,)) or {'workflow_runs': []}
+        return [r['id'] for r in runs['workflow_runs']
+                if r.get('event') == 'workflow_dispatch' and r['status'] != 'completed']
+
+    def run_done(self, run_id):
+        return self.api(f'actions/runs/{run_id}')['status'] == 'completed'
+
     def latest_run(self, workflow, branch, sha):
         runs = [r for r in self.api(f'actions/workflows/{workflow}/runs?branch={branch}&head_sha={sha}&per_page=20')
                 ['workflow_runs'] if r['head_sha'] == sha]
@@ -485,6 +520,14 @@ def main(mode):
                     refresh_workflows=tuple(os.environ.get('REFRESH_WORKFLOWS', 'generate.yml').split()))
     train = Train(GitHub(repository, config.gate_workflow), Git(os.environ.get('GITHUB_WORKSPACE', '.')),
                   repository, config)
+    if mode == 'wake':
+        github = GitHub(repository, config.gate_workflow)
+        caller = caller_workflow(os.environ.get('GITHUB_WORKFLOW_REF', ''))
+        if wake(github, (config.gate_workflow, config.full_workflow), caller, repository.default_branch):
+            print(f'woke {caller}')
+        else:
+            print('no dispatched run in flight; nothing to wake')
+        return
     if mode == 'command':
         event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
         train.command(pull_number=event['issue']['number'], comment_id=event['comment']['id'],

@@ -3,7 +3,7 @@ description: Batch the eligible pull requests, run the full battery once on the 
 
 inputs:
   mode:
-    description: '`tick` advances the train; `command` handles a `/merge` comment.'
+    description: '`tick` advances the train; `command` handles a `/merge` comment; `wake` waits for dispatched runs, then dispatches the train.'
     required: false
     default: tick
   token:
