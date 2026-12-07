@@ -372,9 +372,12 @@ class GitHub:
     def gate_ok(self, pull):
         # The newest run of the gate workflow on exactly this head decides, whatever event made it. A
         # skipped run is no run: smoke.yml skips its job on the pull_request event of a branch of this
-        # repo, because the push already ran it.
+        # repo, because the push already ran it. Nor is a run waiting for approval: GitHub holds the
+        # pull_request run of a head automation pushed (Generate's refresh commit) for one, while
+        # Generate's own dispatch of the gate answers for that head. A fork's head with nothing but
+        # such a run stays red until `/merge` approves it.
         runs = [r for r in self.api(f'actions/workflows/{self.gate}/runs?head_sha={pull.head_sha}&per_page=50')
-                ['workflow_runs'] if r['conclusion'] != 'skipped']
+                ['workflow_runs'] if r['conclusion'] not in ('skipped', 'action_required')]
         if not runs:
             return False
         latest = max(runs, key=lambda r: r['created_at'])
