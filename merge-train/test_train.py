@@ -481,6 +481,19 @@ print('gh: HTTP 404 ' + path, file=sys.stderr); sys.exit(1)
             self.run_of('pull_request', 'skipped', '2026-01-01T00:01:00Z')]}]})
         self.assertTrue(self.github.gate_ok(self.own))
 
+    def test_gate_ignores_a_run_waiting_for_approval(self):
+        # A pull_request run for a head pushed by automation (Generate's refresh commit) waits for an
+        # approval nobody gives; the dispatched smoke run on the same head is the one that answers.
+        self.routes({'repos/owner/project/actions/workflows/smoke.yml/runs': [{'workflow_runs': [
+            self.run_of('workflow_dispatch', 'success', '2026-01-01T00:00:00Z'),
+            self.run_of('pull_request', 'action_required', '2026-01-01T00:01:00Z')]}]})
+        self.assertTrue(self.github.gate_ok(self.own))
+
+    def test_gate_of_a_fork_waiting_for_approval_is_red(self):
+        self.routes({'repos/owner/project/actions/workflows/smoke.yml/runs': [{'workflow_runs': [
+            self.run_of('pull_request', 'action_required', '2026-01-01T00:01:00Z', repo=99)]}]})
+        self.assertFalse(self.github.gate_ok(self.fork))
+
     def test_gate_is_red_when_the_newest_real_run_failed(self):
         self.routes({'repos/owner/project/actions/workflows/smoke.yml/runs': [{'workflow_runs': [
             self.run_of('push', 'success', '2026-01-01T00:00:00Z'),
