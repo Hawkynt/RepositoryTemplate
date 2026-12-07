@@ -429,8 +429,12 @@ class WakeTest(unittest.TestCase):
     """The `wake` job: waits for dispatched gate/full runs, then dispatches the caller's train."""
 
     class Fake:
-        def __init__(self, in_flight, done_after):
+        def __init__(self, in_flight, done_after, self_waking=()):
             self.in_flight, self.done_after, self.polls, self.dispatched = in_flight, done_after, 0, []
+            self.self_waking = set(self_waking)
+
+        def wakes_train(self, workflow):
+            return workflow in self.self_waking
 
         def dispatched_in_flight(self, workflow):
             return list(self.in_flight.get(workflow, ()))
@@ -473,6 +477,11 @@ class WakeTest(unittest.TestCase):
         self.assertTrue(woke)
         self.assertGreaterEqual(waited, 600)
         self.assertEqual(fake.dispatched, [('train.yml', 'main')])
+
+    def test_a_workflow_that_wakes_the_train_itself_holds_no_runner(self):
+        fake = self.Fake({'ci.yml': [11]}, 3, self_waking={'ci.yml'})
+        self.assertEqual(self.wake(fake), (False, 0))
+        self.assertEqual(fake.dispatched, [])
 
     def test_the_caller_is_read_from_the_workflow_ref(self):
         self.assertEqual(train.caller_workflow('owner/project/.github/workflows/train.yml@refs/heads/main'),
@@ -575,6 +584,16 @@ print('gh: HTTP 404 ' + path, file=sys.stderr); sys.exit(1)
             dict(self.run_of('push', None, '2026-01-01T00:07:00Z', status='in_progress'), id=4)]}]})
         self.assertEqual(sorted(self.github.dispatched_in_flight('ci.yml')), [1, 2])
         self.assertIn('event=workflow_dispatch', self.calls()[0][3])
+
+    def test_a_workflow_with_a_wake_train_job_wakes_the_train(self):
+        import base64
+        text = 'jobs:\n  wake-train:\n    steps:\n      - run: gh workflow run train.yml\n'
+        self.routes({'repos/owner/project/contents/.github/workflows/ci.yml': [
+            {'content': base64.b64encode(text.encode()).decode()}]})
+        self.assertTrue(self.github.wakes_train('ci.yml'))
+        self.routes({'repos/owner/project/contents/.github/workflows/ci.yml': [
+            {'content': base64.b64encode(b'jobs:\n  check: {}\n').decode()}]})
+        self.assertFalse(self.github.wakes_train('ci.yml'))
 
     def test_a_run_is_done_once_completed(self):
         self.routes({'repos/owner/project/actions/runs/7': [{'status': 'in_progress'}, {'status': 'completed'}]})

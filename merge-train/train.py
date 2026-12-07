@@ -4,6 +4,7 @@ merges it. Specification: CONTRIBUTING.md, "The merge train".
 The domain (`Train`, `Pull`, the pure helpers) knows nothing of the GitHub API or of subprocesses; it
 talks to a `github` and a `git` gateway. `GitHub` and `Git` below are the production gateways.
 """
+import base64
 import json
 import math
 import os
@@ -284,7 +285,10 @@ def wake(github, workflows, caller, ref, sleep=time.sleep, now=time.monotonic, d
     """CONTRIBUTING.md, "Waking": wait for the dispatched gate/full runs still in flight, then dispatch
     the caller's train. A run started with GITHUB_TOKEN fires no workflow_run event, and the schedule is
     best-effort. Returns whether the train was dispatched."""
+    # A workflow ending in its own wake-train job wakes the train when done: waiting here would only
+    # hold one of the account's few concurrent runners.
     pending = [run for workflow in dict.fromkeys(w for w in workflows if w)
+               if not github.wakes_train(workflow)
                for run in github.dispatched_in_flight(workflow)]
     if not pending:
         return False
@@ -468,6 +472,13 @@ class GitHub:
                         allow=(404,)) or {'workflow_runs': []}
         return [r['id'] for r in runs['workflow_runs']
                 if r.get('event') == 'workflow_dispatch' and r['status'] != 'completed']
+
+    def wakes_train(self, workflow):
+        data = self.api(f'contents/{WORKFLOWS_DIR}{workflow}?ref={self.repo.default_branch}', allow=(404,))
+        if not data or 'content' not in data:
+            return False
+        text = base64.b64decode(data['content']).decode('utf-8', 'replace')
+        return 'wake-train:' in text and 'workflow run train.yml' in text
 
     def run_done(self, run_id):
         return self.api(f'actions/runs/{run_id}')['status'] == 'completed'
