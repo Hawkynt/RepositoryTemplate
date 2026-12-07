@@ -145,7 +145,7 @@ Workflows live in `.github/workflows/`:
 | `smoke.yml` | push to a working branch; a pull request from a fork | The reduced battery, and the gate a pull request needs to board the train. One OS, fast tests only. Minutes. |
 | `generate.yml` | push to a working branch | Refreshes derived files (screenshots, references), commits them onto the branch, then dispatches `smoke.yml` for the new head. |
 | `ci.yml` | dispatched by the train on `merge-train`; called by `release.yml` | The full battery. Every OS, every category, coverage. Never on a pull request. |
-| `train.yml` | a finished Smoke or CI run, a `/merge` comment, every 30 minutes | The merge train: batches the eligible pull requests, runs `ci.yml` once on the batch, merges it. |
+| `train.yml` | a finished Smoke or CI run, the `wake-train` job of a dispatched one, a `/merge` comment, every 30 minutes | The merge train: batches the eligible pull requests, runs `ci.yml` once on the batch, merges it. A run started with `GITHUB_TOKEN` (the train's own full run, Generate's smoke run) fires no `workflow_run` event and the schedule is best-effort, so `ci.yml`, `smoke.yml` and `self-test.yml` end in a `wake-train` job that dispatches `train.yml` when they were dispatched. |
 | `_build.yml` | called by release/nightly | Shared build/pack step so both paths produce identical artifacts. |
 | `nightly.yml` | after the train merges into `main` | Dated `nightly-YYYYMMDD` prerelease, GFS-pruned. |
 | `release.yml` | manual dispatch | Cuts a dated `vYYYYMMDD` release; publishes NuGet packages when configured. |
