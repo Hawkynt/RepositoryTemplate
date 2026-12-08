@@ -102,3 +102,23 @@ jobs:
           nightly-workflow: ${{ inputs.nightly-workflow }}
           max-batch: ${{ inputs.max-batch }}
           refresh-workflows: ${{ inputs.refresh-workflows }}
+
+  # CONTRIBUTING.md, "Waking": a gate or full run started with GITHUB_TOKEN fires no workflow_run
+  # event and the schedule is best-effort, so wait for such runs here and dispatch the caller's
+  # train when they are done. Outside the train's group, and only the newest waiter lives: a newer
+  # one sees the same runs. Ends at once when nothing dispatched is in flight. Runs no PR code.
+  wake:
+    needs: train
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    concurrency:
+      group: merge-train-wake
+      cancel-in-progress: true
+    steps:
+      - uses: Hawkynt/RepositoryTemplate/merge-train@v1
+        with:
+          mode: wake
+          token: ${{ github.token }}
+          gate-workflow: ${{ inputs.gate-workflow }}
+          full-workflow: ${{ inputs.full-workflow }}
