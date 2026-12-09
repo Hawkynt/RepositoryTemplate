@@ -30,6 +30,7 @@
 #    php    : composer.json                                               "version"
 #    perl   : *.pm that declares $VERSION                                 $VERSION
 #    rust   : Cargo.toml                                        [package] version
+#    python : pyproject.toml                                    [project] version
 #    cpp    : CMakeLists.txt                                    project(.. VERSION ..)
 #    basic  : *.SUB/*.BAS/*.BI     %<PREFIX>_VERSION_MAJOR/_MINOR/_PATCH constants
 #    file   : repo-root VERSION                            the whole file (READ-ONLY)
@@ -160,6 +161,7 @@ sub _Kind {
     return 'node'   if $f =~ m{(?:^|[/\\])package\.json$}i;
     return 'php'    if $f =~ m{(?:^|[/\\])composer\.json$}i;
     return 'rust'   if $f =~ m{(?:^|[/\\])Cargo\.toml$}i;
+    return 'python' if $f =~ m{(?:^|[/\\])pyproject\.toml$}i;
     return 'cpp'    if $f =~ m{(?:^|[/\\])CMakeLists\.txt$}i;
     return 'perl'   if $f =~ /\.pm$/i;
     return 'basic'  if $f =~ /\.(?:sub|bas|bi)$/i;
@@ -252,6 +254,7 @@ sub _ReadBase {
     return _ReadJson($f)   if $kind eq 'node' || $kind eq 'php';
     return _ReadPerl($f)   if $kind eq 'perl';
     return _ReadRust($f)   if $kind eq 'rust';
+    return _ReadPython($f) if $kind eq 'python';
     return _ReadCpp($f)    if $kind eq 'cpp';
     return _ReadBasic($f)  if $kind eq 'basic';
     return _ReadFile($f)   if $kind eq 'file';
@@ -300,6 +303,18 @@ sub _ReadRust {
     return $pkg =~ m{^[ \t]*version[ \t]*=[ \t]*"v?(\d+(?:\.\d+){0,2})}m ? $1 : undef;
 }
 
+# PEP 621: only the [project] table declares THIS distribution's version, for
+# the same reason as Cargo's [package]. A `dynamic = ["version"]` project has no
+# static value and is left to its build backend. PEP 440 allows any number of
+# release components, so a stamped X.Y.Z.BUILD reads back as its own base.
+sub _ReadPython {
+    my ($f) = @_;
+    my $c = _Slurp($f) // return undef;
+    return undef unless $c =~ m{^[ \t]*\[project\][ \t]*\r?$(.*?)(?=^[ \t]*\[|\z)}ms;
+    my $proj = $1;
+    return $proj =~ m{^[ \t]*version[ \t]*=[ \t]*["']v?(\d+(?:\.\d+){0,3})}m ? $1 : undef;
+}
+
 # project(Name VERSION 1.2.3 LANGUAGES CXX) — CMake allows up to four numeric
 # components, so a stamped X.Y.Z.BUILD stays valid input for the next read.
 sub _ReadCpp {
@@ -345,6 +360,13 @@ sub _Rewrite {
         $c =~ s{(^[ \t]*\[package\][ \t]*\r?$)(.*?)(?=^[ \t]*\[|\z)}{
             my ($hdr, $body) = ($1, $2);
             $body =~ s{(^[ \t]*version[ \t]*=[ \t]*")[^"]*(")}{$1$full$2}m;
+            $hdr . $body;
+        }mse;
+    } elsif ($kind eq 'python') {
+        # Confine the rewrite to the [project] table (see _ReadPython).
+        $c =~ s{(^[ \t]*\[project\][ \t]*\r?$)(.*?)(?=^[ \t]*\[|\z)}{
+            my ($hdr, $body) = ($1, $2);
+            $body =~ s{(^[ \t]*version[ \t]*=[ \t]*)(["'])[^"']*\2}{$1$2$full$2}m;
             $hdr . $body;
         }mse;
     } elsif ($kind eq 'cpp') {
