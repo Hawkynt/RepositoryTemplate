@@ -1,0 +1,10 @@
+{
+  "name": "fixture-polyglot",
+  "version": "1.2.3",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\"",
+    "test:fast": "node --test test/fast.test.js"
+  }
+}

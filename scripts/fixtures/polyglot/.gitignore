@@ -1,0 +1,9 @@
+# Build output of the fixtures when they are run locally.
+target/
+build/
+node_modules/
+test-results/
+__pycache__/
+*.egg-info/
+.venv/
+blib/

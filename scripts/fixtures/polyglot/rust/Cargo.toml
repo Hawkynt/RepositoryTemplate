@@ -1,0 +1,7 @@
+[package]
+name = "fixture_polyglot"
+version = "1.2.3"
+edition = "2021"
+publish = false
+
+[dependencies]
