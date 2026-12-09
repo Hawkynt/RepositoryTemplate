@@ -2,7 +2,7 @@ name: Stamp version
 description: >-
   Stamp every version-bearing manifest with its own base version plus the commit count of its parent
   folder (version.pl), and expose the repo's single version when it has one. Supports .NET, Node,
-  PHP, Perl, Rust, C++ (CMake), QuickBASIC and a root VERSION file.
+  PHP, Perl, Rust, Python (pyproject.toml), C++ (CMake), QuickBASIC and a root VERSION file.
 
 inputs:
   path:

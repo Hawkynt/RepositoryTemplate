@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fixture-polyglot"
+version = "1.2.3"
+requires-python = ">=3.9"
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "slow: quick in kind, expensive in practice",
+  "end_to_end: drives the built artifact end to end",
+  "os_integration: needs something of the host",
+  "external_interop: checks output against a third-party tool",
+  "polyglot_interop: round-trips through another ecosystem",
+  "performance: asserts on wall-clock; advisory",
+]

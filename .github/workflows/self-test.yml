@@ -76,6 +76,9 @@ jobs:
       - name: version.pl reports a version for this repo
         run: perl scripts/version.pl --build
 
+      - name: version.pl stamps pyproject.toml
+        run: bash scripts/test-version-python.sh
+
       # Covers the pure logic (emoji splitting, section ranking, order, the badge block) and then
       # compares the findings on scripts/fixtures/repo-readme/defective.md against the golden file.
       - name: repo-readme self-test
@@ -95,12 +98,67 @@ jobs:
             --repo Hawkynt/RepositoryTemplate \
             --allow 'heading-missing:🛠️ Building'
 
+  # polyglot-ci.yml against one fixture per language (scripts/fixtures/polyglot), in both tiers. Called
+  # by path, so this exercises the workflow as it stands on this branch, not as `v1` has it.
+  polyglot-fast:
+    uses: ./.github/workflows/polyglot-ci.yml
+    with:
+      tier: fast
+      projects: >-
+        [{"language":"python","path":"scripts/fixtures/polyglot/python"},
+         {"language":"node","path":"scripts/fixtures/polyglot/node"},
+         {"language":"rust","path":"scripts/fixtures/polyglot/rust"},
+         {"language":"cpp","path":"scripts/fixtures/polyglot/cpp"},
+         {"language":"perl","path":"scripts/fixtures/polyglot/perl"}]
+
+  polyglot-full:
+    uses: ./.github/workflows/polyglot-ci.yml
+    with:
+      tier: full
+      projects: >-
+        [{"language":"python","path":"scripts/fixtures/polyglot/python"},
+         {"language":"node","path":"scripts/fixtures/polyglot/node"},
+         {"language":"rust","path":"scripts/fixtures/polyglot/rust"},
+         {"language":"cpp","path":"scripts/fixtures/polyglot/cpp"},
+         {"language":"perl","path":"scripts/fixtures/polyglot/perl"}]
+
+  # A slow test that runs in the fast tier fails on its own. A filter that drops tests silently does
+  # not, so check the markers the fixtures leave: every project ran its fast test in both tiers and its
+  # slow test in the full tier only.
+  polyglot-verify:
+    needs: [polyglot-fast, polyglot-full]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: test-results-*
+          path: results
+      - name: Every tier ran exactly the tests it owns
+        run: |
+          set -euo pipefail
+          bad=0
+          for tier in fast full; do
+            n=0
+            for d in results/test-results-$tier-*; do
+              n=$((n + 1))
+              [ -f "$d/fast-ran" ] || { echo "::error::$d: fast test did not run"; bad=1; }
+              if [ "$tier" = full ]; then
+                [ -f "$d/slow-ran" ] || { echo "::error::$d: slow test did not run in the full tier"; bad=1; }
+              else
+                [ ! -f "$d/slow-ran" ] || { echo "::error::$d: slow test ran in the fast tier"; bad=1; }
+              fi
+            done
+            [ "$n" = 5 ] || { echo "::error::$tier tier: expected 5 projects, found $n"; bad=1; }
+          done
+          exit "$bad"
+
   # A run started with GITHUB_TOKEN - the train dispatching this on merge-train, Generate dispatching
   # it for its refresh commit - fires no workflow_run event, and the train's schedule is best-effort:
   # wake the train when the run is done. A workflow_dispatch is the one event GITHUB_TOKEN may start.
   # Nothing of the tested code runs in this job. See CONTRIBUTING.md, "The merge train".
   wake-train:
-    needs: [package-readme, props, scripts]
+    needs: [package-readme, props, scripts, polyglot-fast, polyglot-full, polyglot-verify]
     if: ${{ always() && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

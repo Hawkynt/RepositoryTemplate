@@ -1,0 +1,338 @@
+name: Polyglot CI
+
+# Build and test for Python, Node, Rust, C++ (CMake) and Perl projects. One workflow serves both
+# tiers, so the per-language logic exists exactly once:
+#
+#     # smoke.yml — working-branch push, the gate the merge train boards on
+#     jobs:
+#       smoke:
+#         uses: Hawkynt/RepositoryTemplate/.github/workflows/polyglot-ci.yml@v1
+#         with:
+#           tier: fast
+#           projects: '[{"language":"python","path":"."}]'
+#
+#     # ci.yml — the full battery the merge train dispatches on merge-train
+#     jobs:
+#       ci:
+#         uses: Hawkynt/RepositoryTemplate/.github/workflows/polyglot-ci.yml@v1
+#         with:
+#           tier: full
+#           os-matrix: '["ubuntu-latest","windows-latest"]'
+#           projects: '[{"language":"rust","path":"engine"},{"language":"node","path":"web"}]'
+#
+# .NET stays in dotnet-smoke.yml / dotnet-ci.yml. A repo that mixes .NET with any of these calls both
+# workflows as two jobs of the same smoke.yml (and ci.yml); the train gates on the workflow, so both
+# must be green.
+#
+# THE TIERS follow each ecosystem's own convention for "slow", never a home-grown one. A test is in
+# the fast tier unless it says otherwise — the same direction as the .NET categories, for the same
+# reason: the slow test somebody forgets to mark costs minutes, the fast test somebody forgets to
+# mark would silently drop out.
+#
+#   language  fast tier                                    full tier (adds)
+#   python    pytest -m "not (slow or end_to_end or        everything but `performance`, which runs
+#             os_integration or external_interop or        advisory; markers mirror the .NET
+#             polyglot_interop or performance)"            categories in snake_case
+#   node      npm script `test:fast`, else `test`          `test:full`, else `test`;
+#                                                          `test:performance` advisory
+#   rust      cargo test                                   cargo test -- --include-ignored
+#                                                          (mark slow tests #[ignore = "slow"])
+#   cpp       ctest -LE Slow|EndToEnd|OsIntegration|       ctest -LE Performance;
+#             ExternalInterop|PolyglotInterop|Performance  -L Performance advisory (CTest LABELS)
+#   perl      prove -lr t                                  EXTENDED_TESTING=1, plus xt/ (the CPAN
+#                                                          convention)
+#
+# Every test process sees TEST_TIER (fast | full) and TEST_RESULTS_DIR, an existing directory whose
+# contents are uploaded as an artifact. Anything not covered by the defaults is a per-project
+# override, not a fork of this file.
+
+on:
+  workflow_call:
+    inputs:
+      projects:
+        description: >-
+          JSON array, one object per project. `language` (python | node | rust | cpp | perl) is
+          required. Optional: `path` (default "."), `version` (toolchain: python "3.x", node "lts/*",
+          rust "stable", perl "latest"; ignored for cpp), `setup` (shell, before install), `build`
+          (replaces the default install/build), `lint` (shell, after build, both tiers), `test`
+          (replaces the tier's default test command — it still sees TEST_TIER).
+        required: true
+        type: string
+      tier:
+        description: '`fast` for smoke.yml, `full` for ci.yml.'
+        required: false
+        type: string
+        default: full
+      runs-on:
+        description: 'Runner when os-matrix is empty. The fast tier uses one OS on purpose.'
+        required: false
+        type: string
+        default: 'ubuntu-latest'
+      os-matrix:
+        description: 'JSON array of runners for the full tier, e.g. ''["ubuntu-latest","windows-latest"]''.'
+        required: false
+        type: string
+        default: ''
+      timeout-minutes:
+        description: 'Cap per job. 0 picks the tier default: 20 for fast, 60 for full.'
+        required: false
+        type: number
+        default: 0
+      setup-command:
+        description: >-
+          Shell command run once per job before any project setup, from the repository root — for
+          system packages the build or the tests need. Guard by $RUNNER_OS when the matrix is mixed.
+        required: false
+        type: string
+        default: ''
+      stamp-version:
+        description: 'Stamp each manifest version from files before building (version.pl).'
+        required: false
+        type: boolean
+        default: true
+      repo-readme:
+        description: 'Check the repository README against the house convention (repo-readme/README.md).'
+        required: false
+        type: boolean
+        default: false
+      repo-readme-gui:
+        description: 'The repository ships a user interface; a hero image and screenshots become required.'
+        required: false
+        type: boolean
+        default: false
+      repo-readme-allow:
+        description: 'Newline-separated rules to waive, each `rule` or `rule:argument`.'
+        required: false
+        type: string
+        default: ''
+
+# A newer push supersedes the older one in either tier; the tier is part of the key so a repo that
+# runs both on one ref (release.yml calling ci.yml) never cancels one with the other. Call this
+# workflow ONCE per tier and list every project in `projects`: two calls of the same tier in one
+# workflow share this group and cancel each other.
+concurrency:
+  group: polyglot-${{ inputs.tier }}-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  test:
+    name: ${{ inputs.tier }} ${{ matrix.project.language }} ${{ matrix.project.path || '.' }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os-matrix != '' && inputs.os-matrix || format('["{0}"]', inputs.runs-on)) }}
+        project: ${{ fromJSON(inputs.projects) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ inputs.timeout-minutes > 0 && inputs.timeout-minutes || (inputs.tier == 'fast' && 20 || 60) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ matrix.project.path || '.' }}
+    env:
+      TEST_TIER: ${{ inputs.tier }}
+      LANGUAGE: ${{ matrix.project.language }}
+      PROJECT_SETUP: ${{ matrix.project.setup }}
+      PROJECT_BUILD: ${{ matrix.project.build }}
+      PROJECT_LINT: ${{ matrix.project.lint }}
+      PROJECT_TEST: ${{ matrix.project.test }}
+    steps:
+      - name: Validate inputs
+        working-directory: .
+        run: |
+          case "$TEST_TIER" in fast|full) ;; *) echo "::error::tier must be fast or full, got '$TEST_TIER'"; exit 2;; esac
+          case "$LANGUAGE" in python|node|rust|cpp|perl) ;; *) echo "::error::unsupported language '$LANGUAGE' (python, node, rust, cpp, perl; .NET uses dotnet-ci.yml)"; exit 2;; esac
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0                          # the version scripts count commits
+
+      - name: Stamp versions
+        if: ${{ inputs.stamp-version }}
+        uses: Hawkynt/RepositoryTemplate/stamp-version@v1
+        with:
+          mode: stamp
+
+      - name: Setup (repository)
+        if: ${{ inputs.setup-command != '' }}
+        working-directory: .
+        run: ${{ inputs.setup-command }}
+
+      - uses: actions/setup-python@v5
+        if: ${{ matrix.project.language == 'python' }}
+        with:
+          python-version: ${{ matrix.project.version || '3.x' }}
+
+      - uses: actions/setup-node@v4
+        if: ${{ matrix.project.language == 'node' }}
+        with:
+          node-version: ${{ matrix.project.version || 'lts/*' }}
+
+      - name: Rust toolchain
+        if: ${{ matrix.project.language == 'rust' }}
+        env:
+          TOOLCHAIN: ${{ matrix.project.version || 'stable' }}
+        run: |
+          rustup toolchain install "$TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$TOOLCHAIN"
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ matrix.project.language == 'rust' }}
+        with:
+          workspaces: ${{ matrix.project.path || '.' }}
+          key: ${{ inputs.tier }}
+
+      - uses: shogo82148/actions-setup-perl@v1
+        if: ${{ matrix.project.language == 'perl' }}
+        with:
+          perl-version: ${{ matrix.project.version || 'latest' }}
+
+      - name: Setup (project)
+        if: ${{ matrix.project.setup }}
+        run: eval "$PROJECT_SETUP"
+
+      - name: Install and build
+        run: |
+          set -euo pipefail
+          if [ -n "$PROJECT_BUILD" ]; then eval "$PROJECT_BUILD"; exit 0; fi
+          has_script() { node -e "process.exit((require('./package.json').scripts||{})[process.argv[1]]?0:1)" "$1"; }
+          case "$LANGUAGE" in
+            python)
+              python -m pip install --upgrade pip
+              if [ -f pyproject.toml ] || [ -f setup.py ]; then
+                python -m pip install -e ".[test]"
+              fi
+              for req in requirements.txt requirements-dev.txt requirements-test.txt; do
+                if [ -f "$req" ]; then python -m pip install -r "$req"; fi
+              done
+              python -c "import pytest" 2>/dev/null || python -m pip install pytest
+              ;;
+            node)
+              if [ -f pnpm-lock.yaml ]; then corepack enable; pnpm install --frozen-lockfile
+              elif [ -f yarn.lock ]; then corepack enable; yarn install --immutable 2>/dev/null || yarn install --frozen-lockfile
+              elif [ -f package-lock.json ]; then npm ci
+              else npm install
+              fi
+              if has_script build; then npm run build; fi
+              ;;
+            rust)
+              locked=(); if [ -f Cargo.lock ]; then locked=(--locked); fi
+              cargo build --workspace --all-targets ${locked[@]+"${locked[@]}"}
+              ;;
+            cpp)
+              cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+              cmake --build build --config Release --parallel
+              ;;
+            perl)
+              if [ -f cpanfile ] || [ -f Makefile.PL ] || [ -f Build.PL ]; then
+                cpanm --notest --installdeps .
+              fi
+              if [ -f Build.PL ]; then perl Build.PL && ./Build
+              elif [ -f Makefile.PL ]; then perl Makefile.PL && make
+              fi
+              ;;
+          esac
+
+      - name: Lint
+        if: ${{ matrix.project.lint }}
+        run: eval "$PROJECT_LINT"
+
+      - name: Test (${{ inputs.tier }} tier)
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          # A native path: a C++ or Rust test reading it on Windows cannot resolve /d/a/... .
+          TEST_RESULTS_DIR="$(cd test-results && { pwd -W 2>/dev/null || pwd; })"
+          export TEST_RESULTS_DIR
+          if [ -n "$PROJECT_TEST" ]; then eval "$PROJECT_TEST"; exit 0; fi
+          has_script() { node -e "process.exit((require('./package.json').scripts||{})[process.argv[1]]?0:1)" "$1"; }
+          fast=$([ "$TEST_TIER" = fast ] && echo 1 || true)
+          case "$LANGUAGE" in
+            python)
+              if [ -n "$fast" ]; then
+                marks="not (slow or end_to_end or os_integration or external_interop or polyglot_interop or performance)"
+              else
+                marks="not performance"
+              fi
+              rc=0
+              python -m pytest -m "$marks" --junitxml="$TEST_RESULTS_DIR/pytest-$TEST_TIER.xml" || rc=$?
+              # 5 = nothing collected: every test of this project sits in a deferred tier. That is a
+              # tier decision, not a failure; the full tier still runs them.
+              if [ "$rc" = 5 ]; then echo "::notice::pytest collected no $TEST_TIER-tier tests in ${PWD##*/}"; rc=0; fi
+              exit "$rc"
+              ;;
+            node)
+              if [ -n "$fast" ] && has_script test:fast; then npm run test:fast
+              elif [ -z "$fast" ] && has_script test:full; then npm run test:full
+              elif has_script test; then npm test
+              else echo "::notice::package.json declares no test script"; fi
+              ;;
+            rust)
+              locked=(); if [ -f Cargo.lock ]; then locked=(--locked); fi
+              if [ -n "$fast" ]; then cargo test --workspace ${locked[@]+"${locked[@]}"}
+              else cargo test --workspace ${locked[@]+"${locked[@]}"} -- --include-ignored
+              fi
+              ;;
+            cpp)
+              if [ -n "$fast" ]; then
+                exclude='^(Slow|EndToEnd|OsIntegration|ExternalInterop|PolyglotInterop|Performance)$'
+              else
+                exclude='^Performance$'
+              fi
+              ctest --test-dir build -C Release --output-on-failure -LE "$exclude" \
+                --output-junit "$TEST_RESULTS_DIR/ctest-$TEST_TIER.xml"
+              ;;
+            perl)
+              dirs=(); [ -d t ] && dirs+=(t)
+              if [ -z "$fast" ]; then export EXTENDED_TESTING=1; [ -d xt ] && dirs+=(xt); fi
+              lib=(-l); [ -d blib ] && lib=(-b)
+              if [ "${#dirs[@]}" -gt 0 ]; then prove "${lib[@]}" -r "${dirs[@]}"
+              else echo "::notice::no t/ directory"; fi
+              ;;
+          esac
+
+      # Advisory: a slow shared runner must not turn a timing assertion into a red battery.
+      - name: Test (advisory performance)
+        if: ${{ !cancelled() && inputs.tier == 'full' && !matrix.project.test }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          TEST_RESULTS_DIR="$(cd test-results && { pwd -W 2>/dev/null || pwd; })"
+          export TEST_RESULTS_DIR
+          has_script() { node -e "process.exit((require('./package.json').scripts||{})[process.argv[1]]?0:1)" "$1"; }
+          case "$LANGUAGE" in
+            python)
+              rc=0; python -m pytest -m performance --junitxml="$TEST_RESULTS_DIR/pytest-performance.xml" || rc=$?
+              [ "$rc" = 5 ] && rc=0
+              exit "$rc"
+              ;;
+            node) if has_script test:performance; then npm run test:performance; fi ;;
+            cpp)  ctest --test-dir build -C Release --output-on-failure -L '^Performance$' ;;
+            *)    echo "no advisory convention for $LANGUAGE" ;;
+          esac
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: test-results-${{ inputs.tier }}-${{ matrix.os }}-${{ matrix.project.language }}-${{ strategy.job-index }}
+          path: ${{ matrix.project.path || '.' }}/test-results/
+          if-no-files-found: ignore
+          include-hidden-files: true
+
+  # Beside the tests, never inside them: a documentation check ordered ahead of the tests hides them
+  # (see the package-README step in dotnet-ci.yml). Reads text only — no toolchain, no matrix.
+  repo-readme:
+    if: ${{ inputs.repo-readme }}
+    name: repo README
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Hawkynt/RepositoryTemplate/repo-readme@v1
+        with:
+          root: '.'
+          gui: ${{ inputs.repo-readme-gui }}
+          allow: ${{ inputs.repo-readme-allow }}
