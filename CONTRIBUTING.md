@@ -171,6 +171,53 @@ jobs:
       solution: ProjectName.sln
 ```
 
+### Projects that are not .NET
+
+Python, Node, Rust, C++ (CMake) and Perl projects use `polyglot-ci.yml`. One workflow serves both
+tiers through its `tier` input, and one call lists every project of the repository:
+
+```yaml
+# .github/workflows/smoke.yml
+jobs:
+  smoke:
+    uses: Hawkynt/RepositoryTemplate/.github/workflows/polyglot-ci.yml@v1
+    with:
+      tier: fast
+      projects: '[{"language":"python","path":"."},{"language":"rust","path":"engine"}]'
+```
+
+```yaml
+# .github/workflows/ci.yml — the same project list
+jobs:
+  ci:
+    uses: Hawkynt/RepositoryTemplate/.github/workflows/polyglot-ci.yml@v1
+    with:
+      tier: full
+      os-matrix: '["ubuntu-latest","windows-latest"]'
+      projects: '[{"language":"python","path":"."},{"language":"rust","path":"engine"}]'
+```
+
+Each project may set `version` (toolchain), `setup`, `build`, `lint` and `test`; the defaults
+install dependencies the ecosystem's usual way (`pip install -e .[test]`, `npm ci`, `cargo build
+--locked`, CMake + CTest, `cpanm --installdeps`). A repo mixing .NET with these calls
+`dotnet-smoke.yml` and `polyglot-ci.yml` as two jobs of the same `smoke.yml` — the train gates on the
+workflow, so both must pass.
+
+The tiers keep the .NET rule — fast unless marked — and use each ecosystem's own marker, mirroring
+the .NET categories:
+
+| Language | Opt a test out of the fast tier | Full tier runs | Advisory (never red) |
+|---|---|---|---|
+| Python | `@pytest.mark.slow` / `end_to_end` / `os_integration` / `external_interop` / `polyglot_interop` | all but `performance` | `@pytest.mark.performance` |
+| Node | keep it out of the `test:fast` script (without one, `test` is the fast tier) | `test:full`, else `test` | `test:performance` script |
+| Rust | `#[ignore = "slow"]` | `cargo test -- --include-ignored` | — |
+| C++ | CTest `LABELS` `Slow`, `EndToEnd`, `OsIntegration`, `ExternalInterop`, `PolyglotInterop` | all but label `Performance` | label `Performance` |
+| Perl | put it in `xt/`, or skip unless `$ENV{EXTENDED_TESTING}` | `t/` and `xt/` with `EXTENDED_TESTING=1` | — |
+
+Every test sees `TEST_TIER` (`fast` or `full`) and `TEST_RESULTS_DIR`, whose contents are uploaded as
+the job's artifact. `scripts/fixtures/polyglot/` holds one minimal project per language; the
+self-test runs them through both tiers and checks that each tier ran exactly the tests it owns.
+
 Three properties of this split are not negotiable:
 
 - **Every job declares `timeout-minutes`.** Without one a job inherits GitHub's six-hour default, so

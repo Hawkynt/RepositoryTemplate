@@ -1,6 +1,8 @@
 name: CI
 
 # The full battery. Rename ProjectName.sln below to this repo's solution.
+# Not .NET? Call polyglot-ci.yml instead (Python, Node, Rust, C++, Perl): CONTRIBUTING.md,
+# "Projects that are not .NET".
 #
 # It does NOT run on a pull request or on a push to main. The merge train (train.yml) dispatches it on
 # the `merge-train` branch, once for a whole batch of pull requests that each passed smoke.yml, and

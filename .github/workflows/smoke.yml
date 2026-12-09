@@ -1,6 +1,8 @@
 name: Smoke
 
 # The reduced battery, on every push to a working branch. Rename ProjectName.sln below.
+# Not .NET? Call polyglot-ci.yml instead (Python, Node, Rust, C++, Perl): CONTRIBUTING.md,
+# "Projects that are not .NET".
 #
 # It answers one question — "is what I just pushed broken?" — and answers it in minutes: one OS,
 # fast tests only, no coverage, no package-README check. A green run on a pull request's head is what
