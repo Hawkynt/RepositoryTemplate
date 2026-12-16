@@ -112,6 +112,17 @@ on:
         required: false
         type: string
         default: ''
+      skip-tested-tree:
+        description: >-
+          Skip the build and tests when this exact source tree already passed this tier on the same
+          branch. A rebase or replay that leaves the files unchanged makes a new commit with the same
+          tree, and testing it again tells nobody anything. The run still ends green, so the head
+          still boards the train, and the train's full battery runs on the batch either way. Turn it
+          off when the tree alone does not decide the outcome (for example siblings cloned at their
+          latest commit that this tier must catch breaking).
+        required: false
+        type: boolean
+        default: true
       repo-readme:
         description: >-
           Check the repository-root README against the house convention (see repo-readme/README.md).
@@ -145,8 +156,49 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
 jobs:
+  # A replay onto a moved main, a rebase that only reorders, a re-push of the same content: each makes
+  # a new commit whose tree this tier has already tested. The tree hash is the key, so a single
+  # changed byte anywhere (the caller's smoke.yml and its inputs included) is a miss. The marker lives
+  # in the Actions cache, which is scoped to the branch, so a pass on one branch never answers for
+  # another. Nothing here calls the REST API.
+  tested-tree:
+    name: tested tree
+    runs-on: ubuntu-latest
+    outputs:
+      passed: ${{ steps.lookup.outputs.cache-hit == 'true' }}
+      key: ${{ steps.tree.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ inputs.skip-tested-tree }}
+        with:
+          fetch-depth: 1
+          sparse-checkout: .github
+      - name: Tree hash
+        id: tree
+        if: ${{ inputs.skip-tested-tree }}
+        shell: bash
+        run: echo "key=smoke-passed-${{ inputs.runs-on }}-$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - name: Look up an earlier pass
+        id: lookup
+        if: ${{ inputs.skip-tested-tree }}
+        uses: actions/cache/restore@v4
+        with:
+          path: .smoke-passed
+          key: ${{ steps.tree.outputs.key }}
+          lookup-only: true
+          # The pass may have been recorded on a Windows or macOS runs-on; the lookup runs on Linux.
+          enableCrossOsArchive: true
+      - name: Report
+        shell: bash
+        run: |
+          if [ "${{ steps.lookup.outputs.cache-hit }}" = true ]; then
+            echo "::notice::Tree already passed the smoke tier on this branch; build and tests skipped."
+          fi
+
   smoke:
     name: smoke
+    needs: tested-tree
+    if: ${{ needs.tested-tree.outputs.passed != 'true' }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
@@ -233,3 +285,16 @@ jobs:
           name: smoke-test-results
           path: '**/TestResults/*.trx'
           if-no-files-found: ignore
+
+      # Last, so only a run that got through everything above records its tree as passed.
+      - name: Mark the tree as passed
+        if: ${{ success() && inputs.skip-tested-tree }}
+        shell: bash
+        run: echo "${{ github.sha }}" > .smoke-passed
+      - name: Remember the pass
+        if: ${{ success() && inputs.skip-tested-tree }}
+        uses: actions/cache/save@v4
+        with:
+          path: .smoke-passed
+          key: ${{ needs.tested-tree.outputs.key }}
+          enableCrossOsArchive: true
