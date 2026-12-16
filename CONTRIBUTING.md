@@ -159,6 +159,12 @@ merge train               ->  ci.yml on merge-train        the full battery, onc
 push to main              ->  only the train, via the merge API; then nightly.yml
 ```
 
+`dotnet-smoke.yml` skips its build and tests when the pushed commit's tree already passed on the same
+branch (`skip-tested-tree`, on by default). Replaying a stacked pull request onto a moved `main`, or
+rebasing without changing a file, makes a new head with an old tree; the run still ends green and
+the head boards at once, instead of waiting minutes for a result it already has. The train's full
+battery on the batch is unaffected.
+
 The workflows call shared reusable workflows, so a repo declares intent rather than
 copying a matrix:
 
