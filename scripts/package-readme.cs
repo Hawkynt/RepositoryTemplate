@@ -794,7 +794,7 @@ static class ApiExtractor {
       var assembly = mlc.LoadFromAssemblyPath(Path.GetFullPath(assemblyPath));
 
       foreach (var type in assembly.GetTypes()) {
-        if (!Visibility.IsVisibleApi(type) || Naming.IsCompilerGenerated(type) || Visibility.IsExcludedNamespace(type))
+        if (!Visibility.IsVisibleApi(type) || Naming.IsCompilerGenerated(type) || Visibility.IsExcludedNamespace(type) || Visibility.IsHidden(type))
           continue;
 
         // Two bundled assemblies can legitimately expose the same full type name; document once.
@@ -920,35 +920,35 @@ static class ApiExtractor {
                                  | BindingFlags.Static | BindingFlags.DeclaredOnly;
 
       foreach (var ctor in type.GetConstructors(flags)) {
-        if (!Visibility.IsVisibleMember(ctor) || Naming.IsCompilerGenerated(ctor))
+        if (!Visibility.IsVisibleMember(ctor) || Naming.IsCompilerGenerated(ctor) || Visibility.IsHidden(ctor))
           continue;
 
         Add(members, docs, ref undocumented, Naming.BareTypeName(type), Signatures.ForConstructor(ctor), DocId.ForMethod(ctor), ctor, 0);
       }
 
       foreach (var f in type.GetFields(flags)) {
-        if (!Visibility.IsVisibleMember(f) || Naming.IsCompilerGenerated(f))
+        if (!Visibility.IsVisibleMember(f) || Naming.IsCompilerGenerated(f) || Visibility.IsHidden(f))
           continue;
 
         Add(members, docs, ref undocumented, f.Name, Signatures.ForField(f), DocId.ForField(f), f, 1);
       }
 
       foreach (var p in type.GetProperties(flags)) {
-        if (!Visibility.IsVisibleProperty(p) || Naming.IsCompilerGenerated(p))
+        if (!Visibility.IsVisibleProperty(p) || Naming.IsCompilerGenerated(p) || Visibility.IsHidden(p))
           continue;
 
         Add(members, docs, ref undocumented, p.Name, Signatures.ForProperty(p), DocId.ForProperty(p), p, 2);
       }
 
       foreach (var m in type.GetMethods(flags)) {
-        if (!Visibility.IsVisibleMember(m) || Naming.IsCompilerGenerated(m) || Naming.IsAccessor(m))
+        if (!Visibility.IsVisibleMember(m) || Naming.IsCompilerGenerated(m) || Naming.IsAccessor(m) || Visibility.IsHidden(m))
           continue;
 
         Add(members, docs, ref undocumented, Naming.MethodDisplayName(m), Signatures.ForMethod(m), DocId.ForMethod(m), m, m.IsSpecialName ? 4 : 3);
       }
 
       foreach (var e in type.GetEvents(flags)) {
-        if (!Visibility.IsVisibleEvent(e) || Naming.IsCompilerGenerated(e))
+        if (!Visibility.IsVisibleEvent(e) || Naming.IsCompilerGenerated(e) || Visibility.IsHidden(e))
           continue;
 
         Add(members, docs, ref undocumented, e.Name, Signatures.ForEvent(e), DocId.ForEvent(e), e, 5);
@@ -1037,6 +1037,16 @@ static class Visibility {
 
     return type.DeclaringType != null && IsVisibleApi(type.DeclaringType);
   }
+
+  /// <summary>
+  /// <c>[EditorBrowsable(EditorBrowsableState.Never)]</c>: public for binary compatibility or tooling,
+  /// deliberately kept out of IntelliSense - and out of the documented surface.
+  /// </summary>
+  public static bool IsHidden(MemberInfo member) =>
+    member.GetCustomAttributesData().Any(static a =>
+      a.AttributeType.FullName == "System.ComponentModel.EditorBrowsableAttribute"
+      && a.ConstructorArguments.Count == 1
+      && Convert.ToInt32(a.ConstructorArguments[0].Value) == 1);
 
   public static bool IsVisibleMember(MethodBase m) => m.IsPublic || m.IsFamily || m.IsFamilyOrAssembly;
   public static bool IsVisibleMember(FieldInfo f) => f.IsPublic || f.IsFamily || f.IsFamilyOrAssembly;
