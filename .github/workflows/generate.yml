@@ -4,8 +4,9 @@ name: Generate
 # branch, and again on main after every merge-train landing (the train dispatches this; whatever
 # changed comes back as a `generated` pull request). See CONTRIBUTING.md, "The merge train".
 #
-# Out of the box it renders the README hero card of a repository without a UI. A GUI repository
-# replaces that job with its screenshot generation (README.md, "Screenshots").
+# Out of the box it renders the README hero card of a repository without a UI (a GUI repository
+# replaces that job with its screenshot generation, README.md, "Screenshots"), and the API reference
+# of every packable .NET project, which the package-readme check then always finds current.
 on:
   push:
     branches-ignore: [main, merge-train]
@@ -35,4 +36,49 @@ jobs:
           file: docs/hero.svg
           message: '* docs: regenerate the README hero card'
           # The template's gate is its self-test; generated repos keep the smoke.yml default.
+          dispatch: ${{ github.repository == 'Hawkynt/RepositoryTemplate' && 'self-test.yml' || 'smoke.yml' }}
+
+  # The package READMEs' generated API reference (README.md and REFERENCE.md beside each packable
+  # project). Skipped in a repository without a solution in its root. A repository whose packages
+  # need a particular build — some target frameworks only, a Windows runner — replaces this job.
+  api-reference:
+    # After the hero card: both commit onto the same branch, and two writers at once can collide.
+    needs: hero
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Find the solution
+        id: solution
+        run: |
+          solution=$(ls -1 *.slnx *.sln 2>/dev/null | head -n1 || true)
+          echo "path=$solution" >> "$GITHUB_OUTPUT"
+          [ -n "$solution" ] || echo "::notice::no solution in the repository root, no API reference to generate"
+      - uses: actions/setup-dotnet@v4
+        if: steps.solution.outputs.path != ''
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build
+        if: steps.solution.outputs.path != ''
+        run: dotnet build "${{ steps.solution.outputs.path }}" --configuration Release
+      - name: Regenerate the API reference
+        if: steps.solution.outputs.path != ''
+        uses: Hawkynt/RepositoryTemplate/package-readme@v1
+        with:
+          mode: write
+      # Only what changed, whatever the README's spelling: a pattern that matches nothing is an error.
+      - name: List the changed files
+        id: changed
+        if: steps.solution.outputs.path != ''
+        run: |
+          files=$(git ls-files --modified --others --exclude-standard -- '*README.md' '*Readme.md' '*REFERENCE.md' | tr '\n' ' ')
+          echo "files=$files" >> "$GITHUB_OUTPUT"
+      - uses: Hawkynt/RepositoryTemplate/commit-generated-file@v1
+        if: steps.changed.outputs.files != ''
+        with:
+          file: ${{ steps.changed.outputs.files }}
+          message: '* docs: regenerate the package API reference'
           dispatch: ${{ github.repository == 'Hawkynt/RepositoryTemplate' && 'self-test.yml' || 'smoke.yml' }}
