@@ -301,7 +301,10 @@ branch is not committed again, so a deterministic generator settles after one ro
 
 - a longer train is split at once: the first half boards alone as the next train, the rest rejoin the
   queue. Halving finds a culprit in log2(n) runs and lands every innocent half on the way. Re-running
-  the batch first would double those runs, and a flaky runner costs a halved train no landing;
+  the batch first would double those runs, and a flaky runner costs a halved train no landing. The
+  train does not wait for the end of a run it knows is red: at its next wake it cancels a run with a
+  failed job and splits. A job that may fail (`continue-on-error` on the job) must therefore not be
+  part of the full workflow;
 - a train of one is re-run once (failed jobs only), because the commonest red is a flaky runner. If it
   fails again, its head gets a failed `train/full` status and the pull request a comment with the run
   link. A new push, or `/merge` from the owner, lets it board again.

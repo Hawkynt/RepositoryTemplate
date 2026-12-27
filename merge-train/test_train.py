@@ -39,6 +39,7 @@ class FakeGitHub:
         self.dispatched = []
         self.reruns = []
         self.cancelled = []
+        self.failed_jobs = set()
         self.merged = []
         self.approved_runs = []
         self.reactions = []
@@ -138,6 +139,9 @@ class FakeGitHub:
 
     def cancel(self, run_id):
         self.cancelled.append(run_id)
+
+    def has_failed_job(self, run_id):
+        return run_id in self.failed_jobs
 
     def approve_pending_runs(self, sha):
         self.approved_runs.extend(self.pending_approval.pop(sha, []))
@@ -434,6 +438,28 @@ class TrainTest(unittest.TestCase):
         self.make_train().tick()
         self.assertEqual(self.cars(), [1, 2])
         self.assertEqual(self.github.reruns, [])
+
+    def start_run(self, number_of_pulls):
+        for number in range(1, number_of_pulls + 1):
+            self.open_pull(number, {f'f{number}.txt': 'x\n'})
+        self.make_train().tick()
+        self.github.runs.append({'id': 1, 'workflow': 'ci.yml', 'status': 'in_progress', 'conclusion': None,
+                                 'head_sha': self.github.branch_sha(train.TRAIN_BRANCH), 'run_attempt': 1,
+                                 'html_url': 'u'})
+        self.github.failed_jobs.add(1)
+
+    def test_running_batch_with_a_failed_job_is_stopped_and_halved(self):
+        self.start_run(4)
+        self.make_train().tick()
+        self.assertEqual(self.github.cancelled, [1])
+        self.assertEqual(self.cars(), [1, 2])
+        self.assertEqual(self.github.merged, [])
+
+    def test_running_lone_pull_with_a_failed_job_finishes_its_run(self):
+        self.start_run(1)
+        self.make_train().tick()
+        self.assertEqual(self.github.cancelled, [])
+        self.assertEqual(self.cars(), [1])
 
     # -- stacks ---------------------------------------------------------------------------------
 

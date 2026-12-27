@@ -153,6 +153,11 @@ class Train:
                     self.github.dispatch(self.config.full_workflow, TRAIN_BRANCH)
                 return
             elif run['status'] != 'completed':
+                if len(cars) > 1 and self.github.has_failed_job(run['id']):
+                    # It cannot land any more: its other jobs only hold runners the next train needs.
+                    self.log(f'a job of the train failed; stopping {run["html_url"]}')
+                    self.github.cancel(run['id'])
+                    return self.halve(cars)
                 self.log(f'train of {len(cars)} running: {run["html_url"]}')
                 return
             elif run['conclusion'] == 'success':
@@ -164,14 +169,17 @@ class Train:
                 self.github.rerun_failed(run['id'])
                 return
             else:
+                if len(cars) > 1:
+                    return self.halve(cars)
                 self.github.delete_branch(TRAIN_BRANCH)
-                if len(cars) == 1:
-                    self.reject(cars[0], run)
-                else:
-                    half = first_half(cars)
-                    self.log(f'train of {len(cars)} failed; trying the first {len(half)} alone')
-                    return self.assemble(only={car.number for car in half})
+                self.reject(cars[0], run)
         self.assemble()
+
+    def halve(self, cars):
+        self.github.delete_branch(TRAIN_BRANCH)
+        half = first_half(cars)
+        self.log(f'train of {len(cars)} failed; trying the first {len(half)} alone')
+        self.assemble(only={car.number for car in half})
 
     def reject(self, car, run):
         self.github.set_status(car.head, 'failure', 'the full battery failed in the merge train',
@@ -582,6 +590,10 @@ class GitHub:
 
     def cancel(self, run_id):
         self.api(f'actions/runs/{run_id}/cancel', 'POST', allow=(409,))
+
+    def has_failed_job(self, run_id):
+        jobs = self.api(f'actions/runs/{run_id}/jobs?filter=latest&per_page=100')['jobs']
+        return any(job['conclusion'] in ('failure', 'timed_out') for job in jobs)
 
     def approve_pending_runs(self, sha):
         for run in self.api(f'actions/runs?head_sha={sha}&status=action_required&per_page=100')['workflow_runs']:
