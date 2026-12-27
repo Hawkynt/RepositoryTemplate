@@ -16,6 +16,7 @@ import time
 from typing import NamedTuple
 
 TRAIN_BRANCH = 'merge-train'
+REPLAY_BRANCH = 'merge-train-replay'
 REFRESH_BRANCH = 'generated/refresh'
 ACTIONS_BOT_ID = 41898282  # github-actions[bot]: the workflow token's own pull requests
 STATUS_CONTEXT = 'train/full'
@@ -61,6 +62,13 @@ class Car(NamedTuple):
     head: str
     base: str
     commit: str
+
+
+class Landed(NamedTuple):
+    """A merged pull request: its branch and the head that was merged."""
+    number: int
+    head_ref: str
+    head_sha: str
 
 
 class Config(NamedTuple):
@@ -149,7 +157,9 @@ class Train:
                 return
             elif run['conclusion'] == 'success':
                 self.land(cars, run)
-            elif run['run_attempt'] < 2:
+            elif run['run_attempt'] < 2 and len(cars) == 1:
+                # Only a lone car is worth a second look: a longer train learns more from its first
+                # half than from the same jobs again, and a flake costs it no landing.
                 self.log('full run failed; re-running the failed jobs once')
                 self.github.rerun_failed(run['id'])
                 return
@@ -214,8 +224,7 @@ class Train:
             return False
         if self.github.latest_status(pull.head_sha) == 'failure':
             return False
-        trusted = pull.author_id in (self.repo.owner_id, ACTIONS_BOT_ID)
-        if not (trusted and pull.head_repo_id == self.repo.id):
+        if not self.own(pull):
             approvals = self.github.owner_merge_comments(pull.number)
             pushed = self.github.head_pushed_at(pull)
             if not approvals or not pushed or max(approvals) < pushed:
@@ -230,7 +239,55 @@ class Train:
             self.github.remove_label(pull.number, MANUAL_LABEL)
         return True
 
+    def own(self, pull):
+        """Opened by the owner or its automation from a branch of this repository."""
+        return pull.author_id in (self.repo.owner_id, ACTIONS_BOT_ID) and pull.head_repo_id == self.repo.id
+
+    def retarget_landed_stacks(self):
+        """A pull request stacked on one that has landed belongs on the default branch now."""
+        stacked = [p for p in self.github.stacked_pulls(self.repo.default_branch) if self.own(p)]
+        if not stacked:
+            return
+        landed = {merged.head_ref for merged in self.github.landed_heads()}
+        still_open = {p.head_ref for p in stacked} | {p.head_ref for p in self.github.open_pulls(self.repo.default_branch)}
+        for pull in stacked:
+            if pull.base_ref in landed and pull.base_ref not in still_open:
+                self.github.retarget(pull.number, self.repo.default_branch)
+                self.log(f'#{pull.number} retargeted: its base {pull.base_ref} has landed')
+
+    def replay(self, pull, main):
+        """Bring a pull request stacked on a landed one onto main, without the parent's changes.
+
+        The parent landed as a squash, so main holds its changes in a commit the child does not know, and
+        an ordinary merge conflicts wherever the child changed them again. Merged from the parent's head as
+        the base, only the child's own changes remain. The result is a merge commit on the child's branch;
+        GitHub signs it, as the ruleset asks. Returns whether the branch moved."""
+        if not self.own(pull):
+            return False
+        ref, parent = Git.pull_ref(pull.number), None
+        for landed in self.github.landed_heads():
+            if self.git.is_ancestor(landed.head_sha, ref) and (
+                    parent is None or self.git.is_ancestor(parent.head_sha, landed.head_sha)):
+                parent = landed
+        tree = self.git.merge_tree(main, ref, base=parent.head_sha) if parent else None
+        if tree is None:
+            return False
+        message = f'* {self.repo.default_branch} merged after #{parent.number} landed'
+        # The API knows only trees that were pushed; a branch of its own carries this one there.
+        self.git.push(self.git.commit_tree(tree, main, message), REPLAY_BRANCH)
+        try:
+            commit = self.github.commit_signed(tree, (pull.head_sha, main), message)
+            if not self.github.advance_branch(pull.head_ref, commit):
+                return False
+        finally:
+            self.github.delete_branch(REPLAY_BRANCH)
+        self.log(f'#{pull.number} replayed onto {self.repo.default_branch} after #{parent.number} landed')
+        if self.config.gate_workflow:
+            self.github.dispatch(self.config.gate_workflow, pull.head_ref)
+        return True
+
     def assemble(self, only=None):
+        self.retarget_landed_stacks()
         main = self.github.branch_sha(self.repo.default_branch)
         pulls = sorted(self.github.open_pulls(self.repo.default_branch), key=lambda p: p.number)
         candidates = [p for p in pulls if (only is None or p.number in only) and self.eligible(p)]
@@ -246,6 +303,8 @@ class Train:
             tree = self.git.merge_tree(current, ref)
             if tree is None:
                 if current == main or self.git.merge_tree(main, ref) is None:
+                    if self.replay(pull, main):
+                        continue
                     if REBASE_LABEL not in pull.labels:
                         self.github.add_label(pull.number, REBASE_LABEL)
                     self.log(f'#{pull.number} conflicts with {self.repo.default_branch}')
@@ -338,8 +397,13 @@ class Git:
             cars.append(Car(number, head, car_base, commit))
         return cars
 
-    def merge_tree(self, ours, theirs):
-        process = self.run('merge-tree', '--write-tree', '--no-messages', ours, theirs, check=False)
+    def is_ancestor(self, commit, of):
+        # a commit that was never fetched is no ancestor of one that was
+        return self.run('merge-base', '--is-ancestor', commit, of, check=False).returncode == 0
+
+    def merge_tree(self, ours, theirs, base=None):
+        process = self.run('merge-tree', '--write-tree', '--no-messages',
+                           *([f'--merge-base={base}'] if base else []), ours, theirs, check=False)
         if process.returncode == 1:
             return None
         if process.returncode != 0:
@@ -364,6 +428,7 @@ class GitHub:
     def __init__(self, repository, gate_workflow):
         self.repo, self.gate = repository, gate_workflow
         self.base = f'repos/{repository.full_name}'
+        self._landed = None
 
     def api(self, path, method='GET', body=None, paginate=False, allow=()):
         arguments = ['gh', 'api', '--method', method, path if path.startswith('repos/') else f'{self.base}/{path}']
@@ -394,6 +459,30 @@ class GitHub:
 
     def open_pulls(self, base):
         return [self.to_pull(p) for p in self.pages(f'pulls?state=open&base={base}&per_page=100')]
+
+    def stacked_pulls(self, default_branch):
+        return [pull for pull in map(self.to_pull, self.pages('pulls?state=open&per_page=100'))
+                if pull.base_ref != default_branch]
+
+    def landed_heads(self):
+        """The heads of the pull requests merged lately, newest first."""
+        if self._landed is None:
+            closed = self.api('pulls?state=closed&sort=updated&direction=desc&per_page=100')
+            merged = sorted((p for p in closed if p.get('merged_at')), key=lambda p: p['merged_at'], reverse=True)
+            self._landed = [Landed(p['number'], p['head']['ref'], p['head']['sha']) for p in merged]
+        return self._landed
+
+    def retarget(self, number, base):
+        self.api(f'pulls/{number}', 'PATCH', {'base': base})
+
+    def commit_signed(self, tree, parents, message):
+        # Without an author of our own GitHub signs the commit for the token's app.
+        return self.api('git/commits', 'POST', {'message': message, 'tree': tree, 'parents': list(parents)})['sha']
+
+    def advance_branch(self, name, sha):
+        """Fast-forward a branch; False when GitHub refuses (it moved, or the token may not write it)."""
+        return self.api(f'git/refs/heads/{name}', 'PATCH', {'sha': sha, 'force': False},
+                        allow=(403, 409, 422)) is not None
 
     def pull(self, number):
         data = self.api(f'pulls/{number}')
@@ -499,6 +588,7 @@ class GitHub:
             self.api(f'actions/runs/{run["id"]}/approve', 'POST', allow=(403, 404, 422))
 
     def merge(self, number, sha, title, body):
+        self._landed = None
         # Right after the previous merge GitHub may still be recomputing mergeability: 405/409 then
         # mean "try again", not "refused".
         for attempt in range(6):

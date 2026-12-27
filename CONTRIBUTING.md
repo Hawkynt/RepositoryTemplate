@@ -297,13 +297,24 @@ from a branch of this repository and was opened by its own automation (`github-a
 is eligible like the owner's own and rides the next train. A file whose content is already on the
 branch is not committed again, so a deterministic generator settles after one round.
 
-**Failure.** A failed full run is re-run once (failed jobs only), because the commonest red is a
-flaky runner. If it fails again:
+**Failure.** What a failed full run leads to depends on the length of the train:
 
-- a train of one marks that head with a failed `train/full` status and comments the run link on the
-  pull request. A new push, or `/merge` from the owner, lets it board again;
-- a longer train is split: the first half boards alone as the next train, the rest rejoin the queue.
-  Halving finds a culprit in log2(n) runs and lands every innocent half on the way.
+- a longer train is split at once: the first half boards alone as the next train, the rest rejoin the
+  queue. Halving finds a culprit in log2(n) runs and lands every innocent half on the way. Re-running
+  the batch first would double those runs, and a flaky runner costs a halved train no landing;
+- a train of one is re-run once (failed jobs only), because the commonest red is a flaky runner. If it
+  fails again, its head gets a failed `train/full` status and the pull request a comment with the run
+  link. A new push, or `/merge` from the owner, lets it board again.
+
+**Stacks.** A pull request whose base is another pull request's branch is not eligible while that one
+is open. Once it has landed, the train retargets the child to the default branch. The parent landed as
+a squash, so an ordinary merge of the child conflicts wherever it changed the parent's lines again. For
+such a conflict the train merges `main` into the child with the parent's merged head as the merge base,
+which leaves only the child's own changes, and advances the child's branch by that merge commit (never
+by a force push; GitHub signs it). It then dispatches the gate on the new head, and the child rides a
+later train. The train replays only ready pull requests of the owner or its automation from a branch of
+this repository. One that still conflicts, or whose branch GitHub does not let it write, gets
+`needs-rebase` as before.
 
 **Staleness.** If `main` moved under a running train (a human merge through the ruleset bypass), the
 run is cancelled and the train reassembled.
