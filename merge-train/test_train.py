@@ -44,6 +44,9 @@ class FakeGitHub:
         self.reactions = []
         self.pending_approval = {}
         self.refuse_merge = {}
+        self.landed = []  # (number, head_ref, head_sha), newest first
+        self.refuse_push = set()
+        self.signed = []
 
     # -- pull requests
     def _labelled(self, pull):
@@ -54,6 +57,29 @@ class FakeGitHub:
 
     def pull(self, number):
         return self._labelled(self.pulls[number]) if number in self.pulls else None
+
+    def stacked_pulls(self, default_branch):
+        return [self._labelled(p) for p in self.pulls.values() if p.base_ref != default_branch]
+
+    def landed_heads(self):
+        return [train.Landed(*landed) for landed in self.landed]
+
+    def retarget(self, number, base):
+        self.pulls[number] = self.pulls[number]._replace(base_ref=base)
+
+    def commit_signed(self, tree, parents, message):
+        self.signed.append(message)
+        return git(self.origin, 'commit-tree', tree, *[a for p in parents for a in ('-p', p)], '-m', message)
+
+    def advance_branch(self, name, sha):
+        if name in self.refuse_push:
+            return False
+        for number, pull in self.pulls.items():
+            if pull.head_ref == name:
+                git(self.origin, 'merge-base', '--is-ancestor', pull.head_sha, sha)
+                self.pulls[number] = pull._replace(head_sha=sha)
+                git(self.origin, 'update-ref', f'refs/pull/{number}/head', sha)
+        return True
 
     def gate_ok(self, pull):
         return pull.head_sha in self.green
@@ -126,6 +152,7 @@ class FakeGitHub:
         commit = git(self.origin, 'commit-tree', tree, '-p', main, '-m', f'{title}\n\n{body}')
         git(self.origin, 'update-ref', 'refs/heads/main', commit)
         self.merged.append((number, title, body))
+        self.landed.insert(0, (number, pull.head_ref, pull.head_sha))
         del self.pulls[number]
         return commit
 
@@ -162,8 +189,9 @@ class TrainTest(unittest.TestCase):
         (self.author / name).write_text(text)
 
     def open_pull(self, number, files, author=OWNER, title=None, body='', head_repo=None, green=True,
-                  head_ref=''):
-        git(self.author, 'checkout', '-q', '-B', f'pr{number}', 'origin/main')
+                  head_ref='', on=None):
+        """`on`: the number of the pull request this one is stacked on."""
+        git(self.author, 'checkout', '-q', '-B', f'pr{number}', f'pr{on}' if on else 'origin/main')
         for name, text in files.items():
             self.write(name, text)
         git(self.author, 'add', '.')
@@ -174,7 +202,7 @@ class TrainTest(unittest.TestCase):
         self.github.pulls[number] = train.Pull(
             number=number, title=title or f'+ change {number}', body=body, author_id=author,
             head_sha=sha, head_repo_id=head_repo or (REPO_ID if author in (OWNER, BOT) else FORK_ID),
-            base_ref='main', draft=False, labels=(), head_ref=head_ref or f'pr{number}')
+            base_ref=f'pr{on}' if on else 'main', draft=False, labels=(), head_ref=head_ref or f'pr{number}')
         if green:
             self.github.green.add(sha)
         return sha
@@ -398,13 +426,92 @@ class TrainTest(unittest.TestCase):
         self.assertIn('https://run', self.github.comments[0][1])
         self.assertEqual(self.cars(), [])
 
-    def test_failing_batch_is_halved(self):
+    def test_failing_batch_is_halved_at_once(self):
         for number in range(1, 5):
             self.open_pull(number, {f'f{number}.txt': 'x\n'})
         self.make_train().tick()
-        self.finish_run('failure', attempt=2)
+        self.finish_run('failure', attempt=1)
         self.make_train().tick()
         self.assertEqual(self.cars(), [1, 2])
+        self.assertEqual(self.github.reruns, [])
+
+    # -- stacks ---------------------------------------------------------------------------------
+
+    def land_parent_of_a_stack(self):
+        """#1 changes a line, #2 stacked on it changes that line again; #1 lands as a squash."""
+        self.open_pull(1, {'a.txt': 'one\nTWO\nthree\n'})
+        child = self.open_pull(2, {'a.txt': 'one\nTWO and a half\nthree\n'}, on=1)
+        self.make_train().tick()
+        self.assertEqual(self.cars(), [1])
+        self.finish_run('success')
+        self.make_train().tick()
+        self.assertEqual([m[0] for m in self.github.merged], [1])
+        return child
+
+    def test_stacked_pull_is_retargeted_and_replayed_once_its_parent_landed(self):
+        child = self.land_parent_of_a_stack()
+        pull = self.github.pull(2)
+        self.assertEqual(pull.base_ref, 'main')
+        self.assertNotEqual(pull.head_sha, child)
+        parents = git(self.origin, 'rev-list', '--parents', '-1', pull.head_sha).split()[1:]
+        self.assertEqual(parents, [child, self.github.branch_sha('main')])
+        self.assertEqual(git(self.origin, 'show', f'{pull.head_sha}:a.txt'), 'one\nTWO and a half\nthree')
+        self.assertIn(('smoke.yml', 'pr2'), self.github.dispatched)
+        self.assertNotIn(train.REBASE_LABEL, self.github.labels.get(2, set()))
+        self.assertIsNone(self.github.branch_sha(train.REPLAY_BRANCH))
+        # its gate passes on the new head: it rides the next train
+        self.github.green.add(pull.head_sha)
+        self.make_train().tick()
+        self.assertEqual(self.cars(), [2])
+
+    def test_stacked_pull_waits_while_its_parent_is_open(self):
+        self.open_pull(1, {'a.txt': 'x\n'}, green=False)
+        head = self.open_pull(2, {'a.txt': 'y\n'}, on=1)
+        self.make_train().tick()
+        self.assertEqual((self.github.pull(2).base_ref, self.github.pull(2).head_sha), ('pr1', head))
+        self.assertEqual(self.cars(), [])
+
+    def test_replay_that_conflicts_still_asks_for_a_rebase(self):
+        self.open_pull(1, {'a.txt': 'one\nTWO\nthree\n'})
+        self.open_pull(2, {'a.txt': 'one\nTWO and a half\nthree\n'}, on=1)
+        self.make_train().tick()
+        self.finish_run('success')
+        tick = self.make_train()
+        # main changes the very line after the parent lands and before the child is replayed
+        land = tick.land
+
+        def land_then_move(cars, run):
+            land(cars, run)
+            self.advance_main('a.txt', 'one\nsomething else\nthree\n')
+        tick.land = land_then_move
+        tick.tick()
+        self.assertIn(train.REBASE_LABEL, self.github.labels[2])
+        self.assertEqual(self.github.signed, [])
+
+    def test_replay_github_refuses_asks_for_a_rebase(self):
+        self.github.refuse_push.add('pr2')
+        child = self.land_parent_of_a_stack()
+        self.assertEqual(self.github.pull(2).head_sha, child)
+        self.assertIn(train.REBASE_LABEL, self.github.labels[2])
+
+    def test_pull_of_a_stranger_is_never_replayed(self):
+        self.open_pull(1, {'a.txt': 'one\nTWO\nthree\n'})
+        child = self.open_pull(2, {'a.txt': 'one\nTWO and a half\nthree\n'}, on=1, author=STRANGER)
+        self.github.pulls[2] = self.github.pulls[2]._replace(base_ref='main')
+        self.make_train().tick()
+        self.finish_run('success')
+        self.make_train().tick()
+        self.assertEqual(self.github.pull(2).head_sha, child)
+        self.assertEqual(self.github.signed, [])
+
+    def test_draft_on_a_landed_parent_is_retargeted_but_not_replayed(self):
+        self.open_pull(1, {'a.txt': 'one\nTWO\nthree\n'})
+        child = self.open_pull(2, {'a.txt': 'one\nTWO and a half\nthree\n'}, on=1)
+        self.github.pulls[2] = self.github.pulls[2]._replace(draft=True)
+        self.make_train().tick()
+        self.finish_run('success')
+        self.make_train().tick()
+        self.assertEqual((self.github.pull(2).base_ref, self.github.pull(2).head_sha), ('main', child))
 
     # -- /merge ---------------------------------------------------------------------------------
 
