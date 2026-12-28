@@ -273,6 +273,18 @@ the `merge-train` branch, every boarded head gets a pending `train/full` status,
 workflow is dispatched on that branch. Pull requests that become eligible while a train runs wait for
 the next one: that is the batching, and it needs no timer.
 
+**Documents.** A status table keeps a whole language or format in one line, and git merges by line, so
+two pull requests that add a clause to the same row conflict though their code does not touch. When
+everything that conflicts is a Markdown file both sides changed, the train merges the conflicting lines
+word by word instead. Words one side changed are taken over; it stays a conflict when both sides changed
+the same words differently, or words fewer than three unchanged words apart, because the order or the
+sense of the result would be a guess. The batch carries the merged text, so the full battery tests what
+lands. GitHub cannot merge such a pull request itself. At its turn to land, the train therefore advances
+its branch by a merge commit of `main` that holds exactly the tested tree (never by a force push; GitHub
+signs it) and squash-merges that head. If somebody pushed to the branch meanwhile, the landing stops
+there, as for any pull request that changed after boarding. This needs a branch of this repository: the
+train cannot write to a fork, whose pull requests conflict as before.
+
 **Landing.** When the full run succeeds, each boarded pull request is merged through the merge API in
 boarding order: squash, pinned to the tested head commit, titled with the pull request title (a `* `
 prefix is added when it has none) and `(#n)`, with the pull request description as the body. Lines

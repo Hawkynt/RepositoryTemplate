@@ -550,6 +550,149 @@ class TrainTest(unittest.TestCase):
         self.make_train().tick()
         self.assertEqual((self.github.pull(2).base_ref, self.github.pull(2).head_sha), ('main', child))
 
+    # -- documents ----------------------------------------------------------------------------
+
+    ROW = '| Kotlin | reads classes, reads lambdas, reads generics, and refuses all of the rest |\n'
+
+    def table(self, **clauses):
+        row = self.ROW
+        for word, clause in clauses.items():
+            assert row.count(word) == 1
+            row = row.replace(word, clause)
+        return '# Status\n\n| Language | Notes |\n|---|---|\n' + row
+
+    def main_with_a_table(self):
+        self.advance_main('README.md', self.table())
+
+    def land_the_train(self):
+        self.finish_run('success')
+        self.make_train().tick()
+
+    def test_pulls_that_change_other_words_of_one_table_row_ride_together_and_land(self):
+        self.main_with_a_table()
+        self.open_pull(1, {'README.md': self.table(classes='classes (#1)'), 'one.txt': '1\n'})
+        self.open_pull(2, {'README.md': self.table(generics='generics (#2)'), 'two.txt': '2\n'})
+        self.make_train().tick()
+        self.assertEqual(self.cars(), [1, 2])
+        tested = self.github.tree_of(self.github.branch_sha(train.TRAIN_BRANCH))
+        self.land_the_train()
+        self.assertEqual([m[0] for m in self.github.merged], [1, 2])
+        self.assertEqual(self.github.tree_of(self.github.branch_sha('main')), tested)
+        self.assertEqual(git(self.origin, 'show', 'main:README.md') + '\n',
+                         self.table(classes='classes (#1)', generics='generics (#2)'))
+        self.assertNotIn(('ci.yml', 'main'), self.github.dispatched)
+
+    def test_pull_that_conflicts_with_main_in_a_table_row_only_boards_and_loses_the_rebase_label(self):
+        self.main_with_a_table()
+        self.open_pull(1, {'README.md': self.table(generics='generics (#1)')})
+        self.github.labels[1] = {train.REBASE_LABEL}
+        self.advance_main('README.md', self.table(classes='classes (#9)'))
+        self.make_train().tick()
+        self.assertEqual(self.cars(), [1])
+        self.assertNotIn(train.REBASE_LABEL, self.github.labels[1])
+
+    def test_the_merge_commit_of_a_document_landing_keeps_the_head_and_gets_the_required_status(self):
+        self.main_with_a_table()
+        head = self.open_pull(1, {'README.md': self.table(generics='generics (#1)')})
+        self.advance_main('README.md', self.table(classes='classes (#9)'))
+        main = self.github.branch_sha('main')
+        self.make_train().tick()
+        self.land_the_train()
+        advanced = self.github.landed[0][2]
+        self.assertEqual(git(self.origin, 'rev-list', '--parents', '-1', advanced).split()[1:], [head, main])
+        self.assertEqual(self.github.statuses[advanced][-1], 'success')
+        self.assertEqual(len(self.github.signed), 1)
+
+    def test_same_words_changed_differently_stay_a_conflict(self):
+        self.main_with_a_table()
+        self.open_pull(1, {'README.md': self.table(generics='generic classes')})
+        self.advance_main('README.md', self.table(generics='generic functions'))
+        self.make_train().tick()
+        self.assertEqual(self.cars(), [])
+        self.assertIn(train.REBASE_LABEL, self.github.labels[1])
+
+    def test_clauses_added_at_one_place_stay_a_conflict(self):
+        self.main_with_a_table()
+        self.open_pull(1, {'README.md': self.table(lambdas='lambdas, reads (#1)')})
+        self.open_pull(2, {'README.md': self.table(lambdas='lambdas, reads (#2)')})
+        self.make_train().tick()
+        self.assertEqual(self.cars(), [1])
+        self.assertNotIn(train.REBASE_LABEL, self.github.labels.get(2, set()))
+
+    def test_a_conflict_in_code_beside_the_document_stays_a_conflict(self):
+        self.main_with_a_table()
+        self.open_pull(1, {'README.md': self.table(generics='generics (#1)'), 'b.txt': 'mine\n'})
+        self.advance_main('README.md', self.table(classes='classes (#9)'))
+        self.advance_main('b.txt', 'theirs\n')
+        self.make_train().tick()
+        self.assertEqual(self.cars(), [])
+        self.assertIn(train.REBASE_LABEL, self.github.labels[1])
+
+    def test_a_document_one_side_deleted_stays_a_conflict(self):
+        self.main_with_a_table()
+        self.open_pull(1, {'README.md': self.table(generics='generics (#1)')})
+        git(self.author, 'fetch', '-q', 'origin')
+        git(self.author, 'checkout', '-q', '--detach', 'origin/main')
+        git(self.author, 'rm', '-q', 'README.md')
+        git(self.author, 'commit', '-q', '-m', 'gone')
+        git(self.author, 'push', '-q', 'origin', 'HEAD:main')
+        self.make_train().tick()
+        self.assertEqual(self.cars(), [])
+        self.assertIn(train.REBASE_LABEL, self.github.labels[1])
+
+    def test_a_fork_is_not_merged_by_word_because_its_branch_cannot_be_written(self):
+        self.main_with_a_table()
+        head = self.open_pull(1, {'README.md': self.table(generics='generics (#1)')}, author=STRANGER)
+        self.github.pushed_at[head] = '2026-12-06T10:00:00Z'
+        self.github.merge_comments[1] = ['2026-12-06T10:05:00Z']
+        self.advance_main('README.md', self.table(classes='classes (#9)'))
+        self.make_train().tick()
+        self.assertEqual(self.cars(), [])
+        self.assertIn(train.REBASE_LABEL, self.github.labels[1])
+
+    def test_a_branch_github_does_not_let_the_train_write_is_rejected_not_retried_for_ever(self):
+        self.main_with_a_table()
+        head = self.open_pull(1, {'README.md': self.table(generics='generics (#1)')})
+        self.advance_main('README.md', self.table(classes='classes (#9)'))
+        self.make_train().tick()
+        self.github.refuse_push.add('pr1')
+        self.land_the_train()
+        self.assertEqual(self.github.merged, [])
+        self.assertEqual(self.github.statuses[head][-1], 'failure')
+        self.assertEqual(self.cars(), [])
+
+    def test_a_push_while_the_document_lands_rides_the_next_train(self):
+        self.main_with_a_table()
+        head = self.open_pull(1, {'README.md': self.table(generics='generics (#1)')})
+        self.advance_main('README.md', self.table(classes='classes (#9)'))
+        self.make_train().tick()
+
+        def push_first(name, sha):
+            self.github.pulls[1] = self.github.pulls[1]._replace(head_sha='f' * 40)
+            return False
+        self.github.advance_branch = push_first
+        self.land_the_train()
+        self.assertEqual(self.github.merged, [])
+        self.assertNotEqual(self.github.statuses[head][-1], 'failure')
+        self.assertEqual(self.github.comments, [])
+
+    def test_a_change_of_main_between_the_check_and_the_landing_is_never_reverted(self):
+        self.main_with_a_table()
+        self.open_pull(1, {'README.md': self.table(generics='generics (#1)')})
+        self.advance_main('README.md', self.table(classes='classes (#9)'))
+        self.make_train().tick()
+        self.finish_run('success')
+        tick = self.make_train()
+        land = tick.land
+
+        def move_then_land(cars, run):
+            self.advance_main('by-hand.txt', 'keep me\n')
+            land(cars, run)
+        tick.land = move_then_land
+        tick.tick()
+        self.assertEqual(git(self.origin, 'show', 'main:by-hand.txt'), 'keep me')
+        self.assertEqual(self.github.merged, [])
+
     # -- /merge ---------------------------------------------------------------------------------
 
     def test_owner_merge_command_approves_runs_requeues_and_acknowledges(self):
@@ -778,9 +921,29 @@ class PureTest(unittest.TestCase):
         self.assertFalse(train.is_merge_command('please /merge'))
         self.assertFalse(train.is_merge_command('/merged'))
 
+    def merged(self, base, ours, theirs):
+        with tempfile.TemporaryDirectory() as directory:
+            return train.Git(directory).merge_words(ours, base, theirs)
+
+    def test_words_merge_when_enough_unchanged_ones_lie_between(self):
+        self.assertEqual(self.merged('a b c d e f\n', 'A b c d e f\n', 'a b c d e F\n'), 'A b c d e F\n')
+        self.assertEqual(self.merged('a b c d e\n', 'a b c d e x\n', 'y a b c d e\n'), 'y a b c d e x\n')
+        self.assertEqual(self.merged('a b c d\r\n', 'A b c d\r\n', 'a b c d\r\n'), 'A b c d\r\n')
+
+    def test_words_changed_alike_on_both_sides_are_taken_once(self):
+        self.assertEqual(self.merged('a b c d e\n', 'a X c d e\n', 'a X c d e\n'), 'a X c d e\n')
+
+    def test_words_changed_too_close_together_are_a_conflict(self):
+        self.assertIsNone(self.merged('a b c d\n', 'A b c d\n', 'a b C d\n'))
+        self.assertIsNone(self.merged('a b c\n', 'a b x c\n', 'a b y c\n'))
+
     def test_car_trailer_round_trips(self):
         message = train.car_message(train.Pull(3, '+ x', '', 1, 'a' * 40, 1, 'main', False, ()), 'b' * 40)
         self.assertEqual(train.parse_car(message), (3, 'a' * 40, 'b' * 40))
+        self.assertFalse(train.merged_by_word(message))
+        message = train.car_message(train.Pull(3, '+ x', '', 1, 'a' * 40, 1, 'main', False, ()), 'b' * 40, True)
+        self.assertEqual(train.parse_car(message), (3, 'a' * 40, 'b' * 40))
+        self.assertTrue(train.merged_by_word(message))
 
 
 if __name__ == '__main__':
