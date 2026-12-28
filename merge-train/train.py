@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from typing import NamedTuple
 
@@ -24,6 +25,10 @@ WORKFLOWS_DIR = '.github/workflows/'
 HOLD_LABEL = 'train:hold'
 REBASE_LABEL = 'needs-rebase'
 MANUAL_LABEL = 'merge-manually'
+DOCUMENT_SUFFIX = '.md'
+# Words both sides must have left alone between a change of one and a change of the other.
+WORDS_BETWEEN = 3
+CONFLICT_MARKER_SIZE = 40  # longer than any a document holds
 LOST_DISPATCH_SECONDS = 10 * 60
 PREFIX = re.compile(r'^[+*#!-]\s')
 # Lines that would record an AI as co-author or generator. The house rule forbids them in history.
@@ -57,11 +62,16 @@ class Pull(NamedTuple):
     head_ref: str = ''
 
 
+class BranchMoved(Exception):
+    """Somebody pushed to a pull request's branch while the train was about to land it."""
+
+
 class Car(NamedTuple):
     number: int
     head: str
     base: str
     commit: str
+    by_word: bool = False  # its documents were merged by word, which GitHub's own merge cannot do
 
 
 class Landed(NamedTuple):
@@ -101,14 +111,39 @@ def commit_body(pull):
     return re.sub(r'\n{3,}', '\n\n', '\n'.join(kept)).strip()
 
 
-def car_message(pull, base):
+def car_message(pull, base, by_word=False):
     return (f'{commit_title(pull)}\n\n'
-            f'Merge-Train-Pull: {pull.number}\nMerge-Train-Head: {pull.head_sha}\nMerge-Train-Base: {base}\n')
+            f'Merge-Train-Pull: {pull.number}\nMerge-Train-Head: {pull.head_sha}\nMerge-Train-Base: {base}\n'
+            + ('Merge-Train-Documents: by-word\n' if by_word else ''))
 
 
 def parse_car(message):
     fields = dict(re.findall(r'^Merge-Train-(Pull|Head|Base): (\S+)$', message, re.MULTILINE))
     return int(fields['Pull']), fields['Head'], fields['Base']
+
+
+def merged_by_word(message):
+    return re.search(r'^Merge-Train-Documents: by-word$', message, re.MULTILINE) is not None
+
+
+def words(text):
+    """The words of a text, each with the blanks behind it; a line end is a word of its own."""
+    return re.findall(r'\r?\n|[^\S\r\n]+|\S+[^\S\r\n]*|\r', text)
+
+
+def combine(base, ours, theirs):
+    """Apply two lists of edits `(start, end, replacement)` to the words of `base`; None when an edit of
+    one side is too close to one of the other for their order or sense to be certain."""
+    for start, end, replacement in ours:
+        for other_start, other_end, other in theirs:
+            if (start, end, replacement) != (other_start, other_end, other) and \
+                    start < other_end + WORDS_BETWEEN and other_start < end + WORDS_BETWEEN:
+                return None
+    merged, position = [], 0
+    for start, end, replacement in sorted(set(ours) | set(theirs)):
+        merged += base[position:start] + list(replacement)
+        position = end
+    return ''.join(merged + base[position:])
 
 
 def first_half(cars):
@@ -189,29 +224,40 @@ class Train:
         self.log(f'#{car.number} rejected')
 
     def land(self, cars, run):
-        landed, refreshes_only = None, True
+        landed, refreshes_only, tested = None, True, self.github.tree_of(cars[0].base)
         for car in cars:
             pull = self.github.pull(car.number)
             if pull is None or pull.head_sha != car.head:
                 self.log(f'#{car.number} changed after boarding; it and the rest ride the next train')
                 break
-            self.github.set_status(car.head, 'success', 'the full battery passed in the merge train',
-                                   run['html_url'])
+            head = car.head
             try:
-                self.github.merge(car.number, car.head, commit_title(pull), commit_body(pull))
+                if car.by_word:
+                    main = self.github.branch_sha(self.repo.default_branch)
+                    if self.github.tree_of(main) != tested:
+                        # The car's tree is what main becomes: it must not take back what main gained since.
+                        self.log(f'{self.repo.default_branch} moved; #{car.number} and the rest ride the next train')
+                        break
+                    head = self.bring_tested_tree(pull, car, main)
+                self.github.set_status(head, 'success', 'the full battery passed in the merge train',
+                                       run['html_url'])
+                self.github.merge(car.number, head, commit_title(pull), commit_body(pull))
+            except BranchMoved:
+                self.log(f'#{car.number} changed after boarding; it and the rest ride the next train')
+                break
             except MergeRefused as refusal:
-                self.github.set_status(car.head, 'failure', f'GitHub refused the merge: {refusal}')
+                self.github.set_status(head, 'failure', f'GitHub refused the merge: {refusal}')
                 self.github.comment(car.number, f'The full battery passed, but GitHub refused to merge this '
                                                 f'pull request: {refusal}\n\nPush a fix, or comment `/merge` '
                                                 f'to retry.')
                 self.log(f'#{car.number} refused: {refusal}; the rest ride the next train')
                 break
             self.log(f'merged #{car.number}')
-            landed = car
+            landed, tested = car, self.github.tree_of(car.commit)
             refreshes_only = refreshes_only and pull.head_ref == REFRESH_BRANCH
         if landed is not None:
             main = self.github.branch_sha(self.repo.default_branch)
-            if self.github.tree_of(main) != self.github.tree_of(landed.commit):
+            if self.github.tree_of(main) != tested:
                 self.log(f'::error::{self.repo.default_branch} at {main} differs from the tree the train tested')
                 self.github.set_status(main, 'failure', 'differs from the tree the merge train tested')
                 self.github.dispatch(self.config.full_workflow, self.repo.default_branch)
@@ -226,6 +272,20 @@ class Train:
                 self.github.dispatch(workflow, self.repo.default_branch)
             except Exception as error:  # a repo without that workflow is not a failed merge
                 self.log(f'{workflow} not dispatched: {error}')
+
+    def bring_tested_tree(self, pull, car, main):
+        """Advance the branch of a pull request whose documents were merged by word to a merge of `main`
+        that holds the tree the train tested, which GitHub then merges without a conflict. Returns the
+        new head."""
+        message = f'* {self.repo.default_branch} merged, its documents word by word'
+        commit = self.github.commit_signed(self.github.tree_of(car.commit), (car.head, main), message)
+        if self.github.advance_branch(pull.head_ref, commit):
+            return commit
+        now = self.github.pull(pull.number)
+        if now is None or now.head_sha != car.head:
+            raise BranchMoved
+        raise MergeRefused(f'it conflicts with {self.repo.default_branch} in its documents, and the train '
+                           f'may not write the branch {pull.head_ref}')
 
     def eligible(self, pull):
         if pull.draft or pull.base_ref != self.repo.default_branch or HOLD_LABEL in pull.labels:
@@ -250,6 +310,16 @@ class Train:
     def own(self, pull):
         """Opened by the owner or its automation from a branch of this repository."""
         return pull.author_id in (self.repo.owner_id, ACTIONS_BOT_ID) and pull.head_repo_id == self.repo.id
+
+    def merge_onto(self, commit, pull):
+        """The tree of a pull request merged onto a commit, and whether that took merging documents by
+        word; the tree is None when they conflict."""
+        ref = Git.pull_ref(pull.number)
+        tree = self.git.merge_tree(commit, ref)
+        if tree is None and pull.head_repo_id == self.repo.id:  # landing it writes its branch
+            tree = self.git.merge_documents(commit, ref)
+            return tree, tree is not None
+        return tree, False
 
     def retarget_landed_stacks(self):
         """A pull request stacked on one that has landed belongs on the default branch now."""
@@ -309,10 +379,9 @@ class Train:
         for pull in candidates:
             if len(boarded) >= self.config.max_batch:
                 break
-            ref = Git.pull_ref(pull.number)
-            tree = self.git.merge_tree(current, ref)
+            tree, by_word = self.merge_onto(current, pull)
             if tree is None:
-                if current == main or self.git.merge_tree(main, ref) is None:
+                if current == main or self.merge_onto(main, pull)[0] is None:
                     if self.replay(pull, main):
                         continue
                     if REBASE_LABEL not in pull.labels:
@@ -326,7 +395,7 @@ class Train:
             if tree == self.git.tree(current):
                 self.log(f'#{pull.number} changes nothing on top of the batch; skipped')
                 continue
-            current = self.git.commit_tree(tree, current, car_message(pull, main))
+            current = self.git.commit_tree(tree, current, car_message(pull, main, by_word))
             boarded.append(pull)
         if not boarded:
             return
@@ -381,9 +450,9 @@ class Git:
     def pull_ref(number):
         return f'refs/remotes/pull/{number}'
 
-    def run(self, *arguments, check=True):
+    def run(self, *arguments, check=True, environment=None):
         process = subprocess.run(['git', *arguments], cwd=self.work, capture_output=True, text=True,
-                                 env=dict(os.environ, **self.IDENTITY))
+                                 env=dict(os.environ, **self.IDENTITY, **(environment or {})))
         if check and process.returncode != 0:
             raise RuntimeError(f'git {" ".join(arguments)}: {process.stderr.strip()}')
         return process
@@ -404,7 +473,7 @@ class Git:
         for entry in filter(str.strip, log.split('\x1e')):
             commit, message = entry.strip().split('\x1f', 1)
             number, head, car_base = parse_car(message)
-            cars.append(Car(number, head, car_base, commit))
+            cars.append(Car(number, head, car_base, commit, merged_by_word(message)))
         return cars
 
     def is_ancestor(self, commit, of):
@@ -419,6 +488,89 @@ class Git:
         if process.returncode != 0:
             raise RuntimeError(f'git merge-tree: {process.stderr.strip()}')
         return process.stdout.split()[0]
+
+    def merge_documents(self, ours, theirs):
+        """The tree of a merge whose only conflicts are Markdown files both sides changed, with their
+        conflicting lines merged by word; None when anything else conflicts or the words do."""
+        process = self.run('merge-tree', '--write-tree', '--no-messages', '-z', ours, theirs, check=False)
+        if process.returncode != 1:
+            return None
+        tree, *entries = process.stdout.rstrip('\0').split('\0')
+        stages = {}
+        for entry in entries:
+            (mode, blob, stage), path = entry.split('\t', 1)[0].split(), entry.split('\t', 1)[1]
+            stages.setdefault(path, {})[int(stage)] = (mode, blob)
+        merged = []
+        for path, sides in stages.items():
+            if not path.endswith(DOCUMENT_SUFFIX) or set(sides) != {1, 2, 3} \
+                    or {mode for mode, _ in sides.values()} != {'100644'}:
+                return None
+            try:
+                base, our, their = (self.blob(sides[n][1]) for n in (1, 2, 3))
+            except UnicodeDecodeError:
+                return None
+            text = self.merge_words(our, base, their)
+            if text is None:
+                return None
+            merged.append((path, self.write_blob(text)))
+        with tempfile.TemporaryDirectory() as directory:
+            index = {'GIT_INDEX_FILE': os.path.join(directory, 'index')}
+            self.run('read-tree', tree, environment=index)
+            for path, blob in merged:
+                self.run('update-index', '--cacheinfo', f'100644,{blob},{path}', environment=index)
+            return self.run('write-tree', environment=index).stdout.strip()
+
+    def merge_words(self, ours, base, theirs):
+        """Three-way merge by line, and by word where the lines conflict; None when the words do too."""
+        with tempfile.TemporaryDirectory() as directory:
+            names = [os.path.join(directory, name) for name in ('ours', 'base', 'theirs')]
+            for name, text in zip(names, (ours, base, theirs)):
+                Path(name).write_bytes(text.encode())
+            process = subprocess.run(['git', 'merge-file', '-p', '--diff3', f'--marker-size={CONFLICT_MARKER_SIZE}',
+                                      '-L', 'ours', '-L', 'base', '-L', 'theirs', *names], capture_output=True)
+            if not 0 <= process.returncode < 128:
+                raise RuntimeError(f'git merge-file: {process.stderr.decode().strip()}')
+            size = CONFLICT_MARKER_SIZE
+            parts = re.split(rf'^<{{{size}}} ours\r?\n(.*?)^\|{{{size}}} base\r?\n(.*?)^={{{size}}}\r?\n(.*?)'
+                             rf'^>{{{size}}} theirs(?:\r?\n|\Z)', process.stdout.decode(), flags=re.MULTILINE | re.DOTALL)
+            result = parts[0]
+            for ours_part, base_part, theirs_part, behind in zip(*(parts[n::4] for n in (1, 2, 3, 4))):
+                base_words = words(base_part)
+                text = combine(base_words, self.word_edits(directory, base_words, words(ours_part)),
+                               self.word_edits(directory, base_words, words(theirs_part)))
+                if text is None:
+                    return None
+                result += text + behind
+            return result
+
+    @staticmethod
+    def word_edits(directory, base, changed):
+        """The edits `(start, end, replacement)` that turn the words of `base` into `changed`."""
+        names = [os.path.join(directory, name) for name in ('from', 'to')]
+        for name, tokens in zip(names, (base, changed)):
+            Path(name).write_text(''.join(json.dumps(token) + '\n' for token in tokens))
+        process = subprocess.run(['git', 'diff', '--no-index', '--no-color', '--no-ext-diff', '-U0', *names],
+                                 capture_output=True, text=True)
+        if process.returncode not in (0, 1):
+            raise RuntimeError(f'git diff: {process.stderr.strip()}')
+        edits = []
+        for old, old_count, new, new_count in re.findall(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@',
+                                                         process.stdout, re.MULTILINE):
+            old_count, new_count = int(old_count or 1), int(new_count or 1)
+            # git numbers from 1, and names the line before a range that is empty
+            start = int(old) - (1 if old_count else 0)
+            first = int(new) - (1 if new_count else 0)
+            edits.append((start, start + old_count, tuple(changed[first:first + new_count])))
+        return edits
+
+    def blob(self, sha):
+        process = subprocess.run(['git', 'cat-file', 'blob', sha], cwd=self.work, check=True, capture_output=True)
+        return process.stdout.decode()
+
+    def write_blob(self, text):
+        process = subprocess.run(['git', 'hash-object', '-w', '--stdin'], cwd=self.work, check=True,
+                                 input=text.encode(), capture_output=True)
+        return process.stdout.decode().strip()
 
     def tree(self, commit):
         return self.run('rev-parse', f'{commit}^{{tree}}').stdout.strip()
