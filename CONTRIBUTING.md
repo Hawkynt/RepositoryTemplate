@@ -266,7 +266,9 @@ Three properties of this split are not negotiable:
 **Assembling.** When no train is running, the train takes the eligible pull requests oldest first
 and squashes each onto `main` with `git merge-tree` — the same three-way merge GitHub's squash
 performs. One that conflicts with the batch waits for the next train; one that conflicts with `main`
-itself gets the `needs-rebase` label. At most `max-batch` (default 8) board. The result is pushed to
+itself gets the `needs-rebase` label. The refresh pull request (see *Refresh*) boards last whatever
+its number: its branch is rewritten after every landing, and a pull request that changed stops the
+landing of those behind it. At most `max-batch` (default 8) board. The result is pushed to
 the `merge-train` branch, every boarded head gets a pending `train/full` status, and the full
 workflow is dispatched on that branch. Pull requests that become eligible while a train runs wait for
 the next one: that is the batching, and it needs no timer.

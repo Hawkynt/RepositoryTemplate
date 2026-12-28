@@ -395,6 +395,17 @@ class TrainTest(unittest.TestCase):
         self.make_train().tick()
         self.assertEqual([m[0] for m in self.github.merged], [1])
 
+    def test_refresh_boards_last_so_its_new_commit_keeps_nobody_from_landing(self):
+        self.open_pull(1, {'shot.png': 'new\n'}, author=BOT, head_ref=train.REFRESH_BRANCH)
+        self.open_pull(2, {'b.txt': 'b1\n'})
+        self.open_pull(3, {'c.txt': 'c\n'})
+        self.make_train().tick()
+        self.assertEqual(self.cars(), [2, 3, 1])
+        self.finish_run('success')
+        self.github.pulls[1] = self.github.pulls[1]._replace(head_sha='f' * 40)
+        self.make_train().tick()
+        self.assertEqual([m[0] for m in self.github.merged], [2, 3])
+
     def test_merge_github_refuses_rejects_that_pull_and_leaves_the_rest_for_the_next_train(self):
         self.open_pull(1, {'b.txt': 'b1\n'})
         refused = self.open_pull(2, {'c.txt': 'c\n'}, author=STRANGER)

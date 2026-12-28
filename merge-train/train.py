@@ -297,7 +297,9 @@ class Train:
     def assemble(self, only=None):
         self.retarget_landed_stacks()
         main = self.github.branch_sha(self.repo.default_branch)
-        pulls = sorted(self.github.open_pulls(self.repo.default_branch), key=lambda p: p.number)
+        # The refresh goes last: every landing rewrites its branch, and a car that changed stops those behind it.
+        pulls = sorted(self.github.open_pulls(self.repo.default_branch),
+                       key=lambda p: (p.head_ref == REFRESH_BRANCH, p.number))
         candidates = [p for p in pulls if (only is None or p.number in only) and self.eligible(p)]
         if not candidates:
             self.log('nothing to board')
