@@ -716,9 +716,9 @@ class WakeTest(unittest.TestCase):
     """The `wake` job: waits for dispatched gate/full runs, then dispatches the caller's train."""
 
     class Fake:
-        def __init__(self, in_flight, done_after, self_waking=()):
+        def __init__(self, in_flight, done_after, self_waking=(), finished=(), unreachable=()):
             self.in_flight, self.done_after, self.polls, self.dispatched = in_flight, done_after, 0, []
-            self.self_waking = set(self_waking)
+            self.self_waking, self.finished, self.unreachable = set(self_waking), dict(finished), set(unreachable)
 
         def wakes_train(self, workflow):
             return workflow in self.self_waking
@@ -726,8 +726,13 @@ class WakeTest(unittest.TestCase):
         def dispatched_in_flight(self, workflow):
             return list(self.in_flight.get(workflow, ()))
 
+        def dispatched_finished_since(self, workflow, moment):
+            return [run for run, at in self.finished.get(workflow, ()) if at >= moment]
+
         def run_done(self, run_id):
             self.polls += 1
+            if self.polls in self.unreachable:
+                raise RuntimeError('GET actions/runs/11: dial tcp 192.0.2.1:443: i/o timeout')
             return self.polls >= self.done_after
 
         def dispatch(self, workflow, ref):
@@ -737,8 +742,8 @@ class WakeTest(unittest.TestCase):
         clock = {'t': 0}
         def sleep(seconds):
             clock['t'] += seconds
-        return train.wake(fake, ('smoke.yml', 'ci.yml', ''), 'train.yml', 'main', sleep=sleep,
-                          now=lambda: clock['t'], deadline=deadline), clock['t']
+        return train.wake(fake, ('smoke.yml', 'ci.yml', ''), 'train.yml', 'main', since='2026-01-01T00:10:00Z',
+                          sleep=sleep, now=lambda: clock['t'], deadline=deadline), clock['t']
 
     def test_nothing_in_flight_ends_at_once_without_a_dispatch(self):
         fake = self.Fake({}, 1)
@@ -770,6 +775,32 @@ class WakeTest(unittest.TestCase):
         self.assertEqual(self.wake(fake), (False, 0))
         self.assertEqual(fake.dispatched, [])
 
+    def test_a_run_that_finished_while_the_waiter_was_replaced_wakes_the_train_at_once(self):
+        # The older waiter was cancelled a second before the run ended; the newer one saw nothing in flight.
+        fake = self.Fake({}, 1, finished={'ci.yml': [(11, '2026-01-01T00:12:00Z')]})
+        self.assertEqual(self.wake(fake), (True, 0))
+        self.assertEqual(fake.dispatched, [('train.yml', 'main')])
+
+    def test_a_run_that_finished_before_this_train_run_was_seen_by_its_tick(self):
+        # Otherwise every train would dispatch the next one, for ever.
+        fake = self.Fake({}, 1, finished={'ci.yml': [(11, '2026-01-01T00:09:59Z')]})
+        self.assertEqual(self.wake(fake), (False, 0))
+        self.assertEqual(fake.dispatched, [])
+
+    def test_a_finished_run_does_not_wait_for_the_others(self):
+        fake = self.Fake({'smoke.yml': [5]}, 3, finished={'ci.yml': [(11, '2026-01-01T00:12:00Z')]})
+        self.assertEqual(self.wake(fake), (True, 0))
+
+    def test_a_finished_run_of_a_workflow_that_wakes_the_train_itself_is_left_to_it(self):
+        fake = self.Fake({}, 1, self_waking={'ci.yml'}, finished={'ci.yml': [(11, '2026-01-01T00:12:00Z')]})
+        self.assertEqual(self.wake(fake), (False, 0))
+
+    def test_a_poll_github_does_not_answer_does_not_end_the_wait(self):
+        fake = self.Fake({'ci.yml': [11]}, 4, unreachable={1, 2})
+        self.assertTrue(self.wake(fake)[0])
+        self.assertEqual(fake.polls, 4)
+        self.assertEqual(fake.dispatched, [('train.yml', 'main')])
+
     def test_the_caller_is_read_from_the_workflow_ref(self):
         self.assertEqual(train.caller_workflow('owner/project/.github/workflows/train.yml@refs/heads/main'),
                          'train.yml')
@@ -797,7 +828,7 @@ for prefix, answers in routes.items():
     if path.startswith(prefix):
         answer = answers.pop(0) if len(answers) > 1 else answers[0]
         (folder / 'routes').write_text(json.dumps(routes))
-        if isinstance(answer, str) and answer.startswith('HTTP '):
+        if isinstance(answer, str):
             print('gh: ' + answer, file=sys.stderr); sys.exit(1)
         print(json.dumps(answer)); sys.exit(0)
 print('gh: HTTP 404 ' + path, file=sys.stderr); sys.exit(1)
@@ -881,6 +912,58 @@ print('gh: HTTP 404 ' + path, file=sys.stderr); sys.exit(1)
         self.routes({'repos/owner/project/contents/.github/workflows/ci.yml': [
             {'content': base64.b64encode(b'jobs:\n  check: {}\n').decode()}]})
         self.assertFalse(self.github.wakes_train('ci.yml'))
+
+    def test_finished_runs_are_the_dispatched_ones_completed_since(self):
+        self.routes({'repos/owner/project/actions/workflows/ci.yml/runs': [{'workflow_runs': [
+            dict(self.run_of('workflow_dispatch', None, '2026-01-01T00:05:00Z', status='in_progress'), id=1,
+                 updated_at='2026-01-01T00:20:00Z'),
+            dict(self.run_of('workflow_dispatch', 'success', '2026-01-01T00:00:00Z'), id=2,
+                 updated_at='2026-01-01T00:20:00Z'),
+            dict(self.run_of('workflow_dispatch', 'success', '2026-01-01T00:00:00Z'), id=3,
+                 updated_at='2026-01-01T00:09:00Z'),
+            dict(self.run_of('push', 'success', '2026-01-01T00:07:00Z'), id=4,
+                 updated_at='2026-01-01T00:20:00Z')]}]})
+        self.assertEqual(self.github.dispatched_finished_since('ci.yml', '2026-01-01T00:10:00Z'), [2])
+
+    def patient(self):
+        waits = []
+        saved = train.time.sleep
+        train.time.sleep = waits.append
+        self.addCleanup(lambda: setattr(train.time, 'sleep', saved))
+        return waits
+
+    def test_a_read_is_repeated_after_a_network_error_or_a_server_error(self):
+        waits = self.patient()
+        for error in ('dial tcp 192.0.2.1:443: i/o timeout', 'read: connection reset by peer', 'HTTP 502 Bad Gateway'):
+            self.routes({'repos/owner/project/actions/runs/7': [error, {'status': 'completed'}]})
+            self.assertTrue(self.github.run_done(7), error)
+        self.assertEqual(len(waits), 3)
+
+    def test_a_read_github_answers_with_a_refusal_is_not_repeated(self):
+        waits = self.patient()
+        self.routes({'repos/owner/project/actions/runs/7': ['HTTP 404 Not Found', {'status': 'completed'}]})
+        with self.assertRaises(RuntimeError):
+            self.github.run_done(7)
+        self.assertEqual(waits, [])
+
+    def test_a_write_is_repeated_only_when_it_never_left(self):
+        waits = self.patient()
+        path = 'repos/owner/project/actions/workflows/train.yml/dispatches'
+        self.routes({path: ['dial tcp 192.0.2.1:443: i/o timeout', {}]})
+        self.github.dispatch('train.yml', 'main')
+        self.assertEqual(len(waits), 1)
+        # GitHub may have carried this one out: a second merge or comment would be wrong
+        self.routes({path: ['read: connection reset by peer', {}]})
+        with self.assertRaises(RuntimeError):
+            self.github.dispatch('train.yml', 'main')
+        self.assertEqual(len(waits), 1)
+
+    def test_an_outage_ends_in_the_error(self):
+        waits = self.patient()
+        self.routes({'repos/owner/project/actions/runs/7': ['dial tcp 192.0.2.1:443: i/o timeout'] * 20})
+        with self.assertRaises(RuntimeError):
+            self.github.run_done(7)
+        self.assertEqual(waits, list(train.RETRY_DELAYS))
 
     def test_a_run_is_done_once_completed(self):
         self.routes({'repos/owner/project/actions/runs/7': [{'status': 'in_progress'}, {'status': 'completed'}]})

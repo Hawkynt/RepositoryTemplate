@@ -409,6 +409,25 @@ class Train:
 
 # -- gateways ----------------------------------------------------------------------------------
 
+RETRY_DELAYS = (2, 10, 30, 60)
+# The connection never stood, so GitHub has not seen the request: any request may be repeated.
+NEVER_LEFT = re.compile(r'dial tcp|TLS handshake timeout|no such host|connection refused')
+# The answer is missing or a server's own error: only a read may be repeated, a write may have been done.
+NO_ANSWER = re.compile(r'i/o timeout|connection reset|unexpected EOF|\bEOF$|awaiting headers|HTTP 5\d\d')
+
+
+def call_gh(arguments, read, body=None):
+    """Run `gh` and return the finished process, repeated while the network or GitHub is away."""
+    for delay in (*RETRY_DELAYS, None):
+        process = subprocess.run(['gh', *arguments], input=body, capture_output=True, text=True)
+        error = process.stderr.strip()
+        if process.returncode == 0 or delay is None or not (
+                NEVER_LEFT.search(error) or read and NO_ANSWER.search(error)):
+            return process
+        print(f'no answer from GitHub, again in {delay} s: {error}', file=sys.stderr)
+        time.sleep(delay)
+
+
 WAKE_POLL_SECONDS = 30
 WAKE_DEADLINE_SECONDS = 50 * 60
 
@@ -419,21 +438,36 @@ def caller_workflow(workflow_ref):
     return name or 'train.yml'
 
 
-def wake(github, workflows, caller, ref, sleep=time.sleep, now=time.monotonic, deadline=WAKE_DEADLINE_SECONDS):
+def wake(github, workflows, caller, ref, since, sleep=time.sleep, now=time.monotonic,
+         deadline=WAKE_DEADLINE_SECONDS):
     """CONTRIBUTING.md, "Waking": wait for the dispatched gate/full runs still in flight, then dispatch
     the caller's train. A run started with GITHUB_TOKEN fires no workflow_run event, and the schedule is
-    best-effort. Returns whether the train was dispatched."""
+    best-effort. `since` is when this train run started. Returns whether the train was dispatched."""
     # A workflow ending in its own wake-train job wakes the train when done: waiting here would only
     # hold one of the account's few concurrent runners.
-    pending = [run for workflow in dict.fromkeys(w for w in workflows if w)
-               if not github.wakes_train(workflow)
-               for run in github.dispatched_in_flight(workflow)]
+    watched = [w for w in dict.fromkeys(w for w in workflows if w) if not github.wakes_train(w)]
+    # In flight first, finished second: a run that ends between the two questions is in both answers.
+    pending = [run for workflow in watched for run in github.dispatched_in_flight(workflow)]
+    # One that ended after this train run started may have come too late for its tick, and the waiter
+    # that watched it was cancelled for this one. An earlier end was seen by the tick: dispatching for it
+    # again would make every train start the next.
+    if any(github.dispatched_finished_since(workflow, since) for workflow in watched):
+        github.dispatch(caller, ref)
+        return True
     if not pending:
         return False
+
+    def done(run):
+        try:
+            return github.run_done(run)
+        except RuntimeError as error:  # an outage must not end the wait: nobody else would wake the train
+            print(f'run {run} not read, asking again: {error}', file=sys.stderr)
+            return False
+
     start = now()
     while pending and now() - start < deadline:
         sleep(WAKE_POLL_SECONDS)
-        pending = [run for run in pending if not github.run_done(run)]
+        pending = [run for run in pending if not done(run)]
     github.dispatch(caller, ref)
     return True
 
@@ -593,13 +627,12 @@ class GitHub:
         self._landed = None
 
     def api(self, path, method='GET', body=None, paginate=False, allow=()):
-        arguments = ['gh', 'api', '--method', method, path if path.startswith('repos/') else f'{self.base}/{path}']
+        arguments = ['api', '--method', method, path if path.startswith('repos/') else f'{self.base}/{path}']
         if paginate:
             arguments += ['--paginate', '--slurp']
         if body is not None:
             arguments += ['--input', '-']
-        process = subprocess.run(arguments, input=json.dumps(body) if body is not None else None,
-                                 capture_output=True, text=True)
+        process = call_gh(arguments, read=method == 'GET', body=json.dumps(body) if body is not None else None)
         if process.returncode != 0:
             if any(f'HTTP {code}' in process.stderr for code in allow):
                 return None
@@ -718,11 +751,21 @@ class GitHub:
     def dispatch(self, workflow, ref):
         self.api(f'actions/workflows/{workflow}/dispatches', 'POST', {'ref': ref})
 
-    def dispatched_in_flight(self, workflow):
+    def dispatched_runs(self, workflow):
         runs = self.api(f'actions/workflows/{workflow}/runs?event=workflow_dispatch&per_page=50',
                         allow=(404,)) or {'workflow_runs': []}
-        return [r['id'] for r in runs['workflow_runs']
-                if r.get('event') == 'workflow_dispatch' and r['status'] != 'completed']
+        return [r for r in runs['workflow_runs'] if r.get('event') == 'workflow_dispatch']
+
+    def dispatched_in_flight(self, workflow):
+        return [r['id'] for r in self.dispatched_runs(workflow) if r['status'] != 'completed']
+
+    def dispatched_finished_since(self, workflow, moment):
+        # GitHub writes every time as UTC in one form, so they compare as text.
+        return [r['id'] for r in self.dispatched_runs(workflow)
+                if r['status'] == 'completed' and r['updated_at'] >= moment]
+
+    def run_started_at(self, run_id):
+        return self.api(f'actions/runs/{run_id}')['run_started_at']
 
     def wakes_train(self, workflow):
         data = self.api(f'contents/{WORKFLOWS_DIR}{workflow}?ref={self.repo.default_branch}', allow=(404,))
@@ -775,7 +818,10 @@ class GitHub:
 
 def main(mode):
     full_name = os.environ['GITHUB_REPOSITORY']
-    data = json.loads(subprocess.check_output(['gh', 'api', f'repos/{full_name}'], text=True))
+    process = call_gh(['api', f'repos/{full_name}'], read=True)
+    if process.returncode != 0:
+        raise RuntimeError(f'GET repos/{full_name}: {process.stderr.strip()}')
+    data = json.loads(process.stdout)
     repository = Repository(id=data['id'], full_name=full_name, owner_id=data['owner']['id'],
                             default_branch=data['default_branch'])
     app = os.environ.get('CAN_WRITE_WORKFLOWS') == 'true'
@@ -790,10 +836,11 @@ def main(mode):
     if mode == 'wake':
         github = GitHub(repository, config.gate_workflow)
         caller = caller_workflow(os.environ.get('GITHUB_WORKFLOW_REF', ''))
-        if wake(github, (config.gate_workflow, config.full_workflow), caller, repository.default_branch):
+        if wake(github, (config.gate_workflow, config.full_workflow), caller, repository.default_branch,
+                since=github.run_started_at(os.environ['GITHUB_RUN_ID'])):
             print(f'woke {caller}')
         else:
-            print('no dispatched run in flight; nothing to wake')
+            print('no dispatched run in flight or just finished; nothing to wake')
         return
     if mode == 'command':
         event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())

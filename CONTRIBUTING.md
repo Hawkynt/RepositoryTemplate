@@ -342,7 +342,11 @@ train run ends in a `wake` job of `merge-train.yml` itself, outside the train's 
 looks for dispatched runs of the gate or full workflow that are still queued or running, waits until
 they are all done (at most 50 minutes), and then dispatches the calling `train.yml` on the default
 branch. With nothing in flight it ends at once. Only the newest `wake` job waits; a newer one cancels
-it, and sees the same runs. A repo needs nothing in its own workflows for this. A workflow that ends in
+it, and sees the same runs. A run can end during that change: the train of the newer job may have
+looked too early, and nothing is in flight any more. So a `wake` job also dispatches the train at once
+when such a run ended after its own train run started. An error of the network does not end the wait,
+and every request to GitHub is repeated for a while when the network or GitHub is away: a read always,
+a write only when the connection never stood, because GitHub may have carried out any other. A repo needs nothing in its own workflows for this. A workflow that ends in
 its own `wake-train` job (one that runs `gh workflow run train.yml`, as `ci.yml`, `smoke.yml` and
 `self-test.yml` here do) is not waited for: it wakes the train itself, and a waiting job would only
 hold one of the account's few concurrent runners.
